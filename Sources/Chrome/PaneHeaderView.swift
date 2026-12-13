@@ -95,8 +95,15 @@ public final class PaneHeaderView: NSView {
 
     public override func draw(_ dirtyRect: NSRect) {
         let strength: CGFloat = focused ? 1 : 0.6
-        let symbol = title != nil ? "sparkle" : "terminal"
-        if let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+        let kind = ProgramIcon.kind(for: program)
+        var symbol = title != nil ? "sparkle" : ProgramIcon.terminal
+        if case .symbol(let name) = kind, name != ProgramIcon.terminal,
+           NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil { symbol = name }
+        if kind == .claude {
+            NSGraphicsContext.saveGraphicsState()
+            ProgramIcon.drawClaude(in: NSRect(x: 13, y: bounds.midY - 6.5, width: 13, height: 13))
+            NSGraphicsContext.restoreGraphicsState()
+        } else if let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold)) {
             let color = palette.foreground.withAlphaComponent(0.85 * strength)
             let tinted = NSImage(size: base.size, flipped: false) { f in

@@ -106,9 +106,15 @@ enum DebugDriver {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return false }
         let capture = unsafeBitCast(symbol, to: Capture.self)
         // optionIncludingWindow = 1 << 3, boundsIgnoreFraming | bestResolution = (1 << 0) | (1 << 3)
-        guard let image = capture(.null, 1 << 3, UInt32(window.windowNumber), (1 << 0) | (1 << 3))?.takeRetainedValue()
-        else { return false }
-        let rep = NSBitmapImageRep(cgImage: image)
+        let rep: NSBitmapImageRep
+        if let image = capture(.null, 1 << 3, UInt32(window.windowNumber), (1 << 0) | (1 << 3))?.takeRetainedValue() {
+            rep = NSBitmapImageRep(cgImage: image)
+        } else {
+            // No window server image (e.g. a locked screen): draw the views instead (no Metal terminal content).
+            guard let view = window.contentView, let cached = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+            view.cacheDisplay(in: view.bounds, to: cached)
+            rep = cached
+        }
         guard let data = rep.representation(using: .png, properties: [:]) else { return false }
         return (try? data.write(to: URL(fileURLWithPath: path))) != nil
     }
