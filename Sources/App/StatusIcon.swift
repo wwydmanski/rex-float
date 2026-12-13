@@ -71,7 +71,13 @@ enum StatusIcon {
         ring(front: false)
         // Dino, separated from the back of the ring by a thin gap.
         let body = dino()
-        knockOut { body.lineWidth = 1.4; body.stroke() }
+        // Scalloped crest along the back of the head and neck, like Rex's own logo.
+        let crest = NSBezierPath()
+        for (x, y, r) in [(6.0, 9.0, 1.15), (6.1, 11.2, 1.2), (6.8, 13.4, 1.2), (8.5, 15.1, 1.15)] as [(CGFloat, CGFloat, CGFloat)] {
+            crest.append(NSBezierPath(ovalIn: NSRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)))
+        }
+        knockOut { body.lineWidth = 1.4; body.stroke(); crest.lineWidth = 1.4; crest.stroke() }
+        crest.fill()
         body.fill()
         knockOut { NSBezierPath(ovalIn: NSRect(x: 10.5, y: 12.9, width: 1.3, height: 1.3)).fill() }  // eye
         // Front of the ring covers the neck, again with a gap.
