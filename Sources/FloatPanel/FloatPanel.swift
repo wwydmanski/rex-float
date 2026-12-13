@@ -46,6 +46,7 @@ public final class FloatPanel: NSPanel {
         initialFirstResponder = content
         applyStaticSettings()
         minSize = NSSize(width: 420, height: 260)
+        acceptsMouseMovedEvents = true
         for name in [NSWindow.didMoveNotification, NSWindow.didEndLiveResizeNotification] {
             NotificationCenter.default.addObserver(forName: name, object: self, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.userChangedFrame() }

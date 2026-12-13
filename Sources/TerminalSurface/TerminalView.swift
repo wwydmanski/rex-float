@@ -287,6 +287,11 @@ public final class TerminalView: NSView, NSTextInputClient {
             if sidePressed { action = GHOSTTY_ACTION_PRESS }
         }
         sendKey(action, event: event, translation: event, text: nil, composing: false)
+        // ⌘ pressed or released over a link: refresh the hover (pointer cursor, underline) without a mouse move.
+        if mask == GHOSTTY_MODS_SUPER.rawValue, let surface, let window {
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if bounds.contains(point) { ghostty_surface_mouse_pos(surface, point.x, frame.height - point.y, mouseMods(event.modifierFlags)) }
+        }
     }
 
     private func sendKey(_ action: ghostty_input_action_e, event: NSEvent, translation: NSEvent,
@@ -354,16 +359,26 @@ public final class TerminalView: NSView, NSTextInputClient {
         super.updateTrackingAreas()
     }
 
+    /// ⌘ is the link modifier. Programs that capture the mouse (vim, TUIs) would get the click instead, so with ⌘
+    /// held over such a program the pointer also carries Shift, which makes libghostty bypass mouse reporting.
+    func mouseMods(_ flags: NSEvent.ModifierFlags) -> ghostty_input_mods_e {
+        guard flags.contains(.command), let surface, ghostty_surface_mouse_captured(surface) else { return Self.ghosttyMods(flags) }
+        return Self.ghosttyMods(flags.union(.shift))
+    }
+
     private func sendPosition(_ event: NSEvent) {
         guard let surface else { return }
         let point = convert(event.locationInWindow, from: nil)
-        ghostty_surface_mouse_pos(surface, point.x, frame.height - point.y, Self.ghosttyMods(event.modifierFlags))
+        ghostty_surface_mouse_pos(surface, point.x, frame.height - point.y, mouseMods(event.modifierFlags))
     }
 
     private func sendButton(_ state: ghostty_input_mouse_state_e, _ button: ghostty_input_mouse_button_e, _ event: NSEvent) {
         guard let surface else { return }
         sendPosition(event)
-        _ = ghostty_surface_mouse_button(surface, state, button, Self.ghosttyMods(event.modifierFlags))
+        // libghostty finds the link under the pointer when it processes the position; a ⌘-click that
+        // arrives without a prior move (non-key panel, no hover) must let it do that before the press.
+        if event.modifierFlags.contains(.command) { GhosttyRuntime.shared.tick() }
+        _ = ghostty_surface_mouse_button(surface, state, button, mouseMods(event.modifierFlags))
     }
 
     public override func mouseDown(with event: NSEvent) {
@@ -418,6 +433,10 @@ public final class TerminalView: NSView, NSTextInputClient {
             let text = String(decoding: UnsafeBufferPointer(start: UnsafeRawPointer(raw).assumingMemoryBound(to: UInt8.self),
                                                             count: Int(open.len)), as: UTF8.self)
             let url = URL(string: text) ?? URL(fileURLWithPath: (text as NSString).expandingTildeInPath)
+            if ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_NOOPEN"] == "1" {
+                print("debug: open_url action, kind", open.kind.rawValue)  // never the URL itself
+                return true
+            }
             NSWorkspace.shared.open(url)
             return true
         case GHOSTTY_ACTION_MOUSE_SHAPE:

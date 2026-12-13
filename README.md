@@ -15,7 +15,13 @@ Unofficial. Not affiliated with Superlogical.
   password prompt.
 - Building from source only: Xcode or the Command Line Tools (`xcode-select --install`).
 
-## Install
+## Ask your agent to install Rex Float
+
+Tell your coding agent (Claude Code or similar):
+
+> Install Rex Float by following https://github.com/wwydmanski/rex-float/blob/main/install.md
+
+## Install manually
 
 Download `RexFloat-*-macos-arm64.zip` from [Releases](../../releases), unzip it and move `RexFloat.app` to
 `/Applications`. The app is not notarized, so remove the quarantine flag once:
@@ -42,6 +48,7 @@ The app runs from the menu bar and has no Dock icon.
   remembered. To put it back in the default place, use Reset Panel Position in the menu bar menu.
 - Session name (top left) or **⌘K**: session switcher. **⌘1–⌘9** opens a session, **⌘N** creates a new one, and
   "Add Remote Host…" adds a host.
+- **⌘-click** a link to open it. This works in programs that capture the mouse too.
 - Tabs: **⌘T** new, **⌘1–⌘9** go to tab, **⌘[** / **⌘]** previous / next. Double-click a tab to rename it.
 - Panes: **⌘D** split right, **⌘⇧D** split down, **⌘W** close, **⌘⇧↩** zoom, **⌘⌥ arrows** move focus. Drag a
   divider to resize.

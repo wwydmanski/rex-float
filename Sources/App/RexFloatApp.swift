@@ -237,6 +237,22 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 MainActor.assumeIsolated { if let b = model.panes.first(where: \.isFocused)?.blockID { controller?.split(b, .right) } }
             }
         }
+        if args.contains("--click-test") {
+            // dev: ⌘-click the first cell of the first row (where the test printed a URL).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
+                MainActor.assumeIsolated {
+                    guard let view = container.panes.focusedTerminal else { return }
+                    let local = NSPoint(x: 30, y: view.bounds.height - 12)
+                    let inWindow = view.convert(local, to: nil)
+                    for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let e = NSEvent.mouseEvent(with: kind, location: inWindow, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                        print("debug: send", kind.rawValue, "hit", panel.contentView?.hitTest(e.locationInWindow).map { String(describing: type(of: $0)) } ?? "nil")
+                        panel.sendEvent(e)
+                    }
+                }
+            }
+        }
         if args.contains("--move-test") {
             // dev: move and resize like a user would, hide, show: the panel must come back where it was left.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
