@@ -38,6 +38,8 @@ public final class HostTunnels: @unchecked Sendable {
     public static let shared = HostTunnels()
     private let lock = NSLock()
     private var processes: [String: Process] = [:]
+    /// The stdin of each tunnel's remote `cat`: kept open while the tunnel lives.
+    private var holds: [String: Pipe] = [:]
     private var sockets: [String: String] = [:]
 
     private var directory: URL {
@@ -79,12 +81,17 @@ public final class HostTunnels: @unchecked Sendable {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = ["-N", "-T", "-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindUnlink=yes",
+        // A forced tty and a remote `cat` (instead of -N -T) make the connection interactive: ssh and
+        // sshd then set TCP_NODELAY. Without it Nagle and delayed ACKs added one to two round trips to
+        // every keystroke (median echo 300 ms vs 175 ms on a 160 ms link). The `cat` reads our pipe, so
+        // it ends when the tunnel (or Rex Float) does.
+        process.arguments = ["-tt", "-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindUnlink=yes",
                              "-o", "StreamLocalBindMask=0177", "-o", "ServerAliveInterval=15",
                              "-o", "ServerAliveCountMax=5", "-o", "ControlMaster=no", "-o", "ControlPath=none",
                              "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                             "-L", "\(local):\(remote)", "--", destination]
-        process.standardInput = FileHandle.nullDevice
+                             "-L", "\(local):\(remote)", "--", destination, "cat"]
+        let hold = Pipe()
+        process.standardInput = hold
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try? FileManager.default.removeItem(atPath: local)
@@ -94,7 +101,7 @@ public final class HostTunnels: @unchecked Sendable {
         while Date() < deadline {
             if !process.isRunning { throw TunnelError.failed("ssh exited (\(process.terminationStatus))") }
             if FileManager.default.fileExists(atPath: local) {
-                lock.lock(); processes[destination] = process; sockets[destination] = local; lock.unlock()
+                lock.lock(); processes[destination] = process; sockets[destination] = local; holds[destination] = hold; lock.unlock()
                 return local
             }
             Thread.sleep(forTimeInterval: 0.05)
@@ -136,7 +143,7 @@ public final class HostTunnels: @unchecked Sendable {
     /// The remembered socket path did not answer: ask the host again next time.
     public func invalidate(_ destination: String) {
         rememberRemoteSocket(nil, for: destination)
-        lock.lock(); let p = processes.removeValue(forKey: destination); sockets[destination] = nil; lock.unlock()
+        lock.lock(); let p = processes.removeValue(forKey: destination); sockets[destination] = nil; holds[destination] = nil; lock.unlock()
         p?.terminate()
     }
 
@@ -159,7 +166,7 @@ public final class HostTunnels: @unchecked Sendable {
     }
 
     public func closeAll() {
-        lock.lock(); let all = processes.values; processes = [:]; sockets = [:]; lock.unlock()
+        lock.lock(); let all = processes.values; processes = [:]; sockets = [:]; holds = [:]; lock.unlock()
         all.forEach { $0.terminate() }
     }
 }

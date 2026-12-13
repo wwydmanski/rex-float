@@ -3,6 +3,7 @@ import RexProtocol
 
 /// Sends terminal input in order, one request at a time, merging whatever queued up while the
 /// previous request was in flight (the same scheme RexPocket uses). Keystrokes keep their order.
+/// Do not pipeline: the server runs writes sent back to back out of order (Tests/Latency --order).
 final class InputQueue: @unchecked Sendable {
     typealias Sender = (_ text: String, _ done: @escaping @Sendable () -> Void) -> Void
 
