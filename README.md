@@ -23,8 +23,8 @@ Tell your coding agent (Claude Code or similar):
 
 ## Install manually
 
-Download `RexFloat-*-macos-arm64.zip` from [Releases](../../releases), unzip it and move `RexFloat.app` to
-`/Applications`. The app is not notarized, so remove the quarantine flag once:
+Download `RexFloat-*.dmg` from [Releases](../../releases), open it and drag Rex Float to Applications. A zip is
+there too. The app is not notarized, so remove the quarantine flag once:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/RexFloat.app
