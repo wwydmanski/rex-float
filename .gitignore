@@ -1,0 +1,15 @@
+.build/
+.swiftpm/
+.DS_Store
+__pycache__/
+# internal working notes (not published)
+HANDOFF.md
+NOTES.md
+docs/
+Probes/
+Package.swift
+Tests/RexProtocolTests/
+scripts/build-surface-check.sh
+scripts/install-ghostty-vt.sh
+scripts/test-renderer.sh
+scripts/test-snapshot.sh

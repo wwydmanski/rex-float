@@ -1,0 +1,229 @@
+import AppKit
+import Chrome
+import RexModel
+import RexProtocol
+import TerminalSurface
+
+/// One pane: a rounded card with its header and the mirrored terminal.
+@MainActor
+final class PaneCardView: NSView {
+    let header = PaneHeaderView()
+    var terminal: TerminalView
+    var palette = ChromePalette.fallback { didSet { applyPalette() } }
+    var focused = false { didSet { if focused != oldValue { applyPalette() } } }
+    var floating = false { didSet { applyPalette() } }
+
+    init(terminal: TerminalView) {
+        self.terminal = terminal
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1
+        addSubview(terminal)
+        addSubview(header)
+        applyPalette()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func applyPalette() {
+        layer?.backgroundColor = palette.background.cgColor
+        layer?.borderColor = palette.foreground.withAlphaComponent(focused ? 0.22 : 0.10).cgColor
+        header.palette = palette
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: PaneHeaderView.height)
+        terminal.frame = NSRect(x: 0, y: PaneHeaderView.height, width: bounds.width,
+                                height: max(bounds.height - PaneHeaderView.height, 0))
+    }
+}
+
+/// The border between two panes; dragging it resizes the split on the server.
+@MainActor
+final class DividerView: NSView {
+    var split: SplitInfo
+    var onDrag: ((SplitInfo, NSPoint) -> Void)?
+    init(split: SplitInfo) { self.split = split; super.init(frame: .zero) }
+    required init?(coder: NSCoder) { fatalError() }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: split.direction == .horizontal ? .resizeLeftRight : .resizeUpDown)
+    }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {
+        guard let superview else { return }
+        onDrag?(split, superview.convert(event.locationInWindow, from: nil))
+    }
+}
+
+/// Lays out the active tab's panes exactly as the server's layout says, one stream per terminal.
+/// Terminal views are recycled through a pool: a view goes back only after its stream has finished,
+/// so no output can reach a view that already shows another block.
+@MainActor
+final class PanesView: NSView {
+    var palette = ChromePalette.fallback { didSet { cards.values.forEach { $0.palette = palette } } }
+    weak var controller: SessionController?
+    var shortcutHandler: ((NSEvent) -> Bool)?
+    var onPaneAction: ((String, PaneAction) -> Void)?
+    var onFocusPane: ((String) -> Void)?
+    var onResize: ((SplitInfo, Double) -> Void)?
+
+    private(set) var cards: [String: PaneCardView] = [:]
+    private var order: [PaneInfo] = []
+    private var dividers: [DividerView] = []
+    /// Shared by every session's panes: a view is reused only after its stream finished.
+    private static var pool: [TerminalView] = []
+    private var visible = false
+    static let gap: CGFloat = 8
+
+    override var isFlipped: Bool { true }
+
+    var focusedTerminal: TerminalView? {
+        order.first(where: \.isFocused).flatMap { cards[$0.blockID]?.terminal } ?? order.first.flatMap { cards[$0.blockID]?.terminal }
+    }
+    var allTerminals: [TerminalView] { cards.values.map(\.terminal) }
+
+    func apply(panes: [PaneInfo], splits: [SplitInfo]) {
+        let wanted = Set(panes.map(\.blockID))
+        for (id, card) in cards where !wanted.contains(id) {
+            cards[id] = nil
+            card.removeFromSuperview()
+            card.terminal.paneID = nil
+            controller?.closePane(id)  // the view returns to the pool in onFinished
+        }
+        for pane in panes where cards[pane.blockID] == nil && pane.isTerminal {
+            guard let terminal = takeTerminal() else { continue }
+            let card = PaneCardView(terminal: terminal)
+            card.palette = palette
+            let id = pane.blockID
+            card.header.onAction = { [weak self] action in self?.onPaneAction?(id, action) }
+            terminal.paneID = id
+            terminal.alphaValue = 0
+            terminal.onFocus = { [weak self] in self?.onFocusPane?(id) }
+            cards[id] = card
+            addSubview(card)
+            let sink = terminal
+            controller?.openPane(id, onOpened: {
+                sink.beginStream()
+                DispatchQueue.main.async { sink.alphaValue = 1 }
+            }, onFeed: { feed in
+                sink.feed(feed)
+            }, onFinished: {
+                DispatchQueue.main.async { MainActor.assumeIsolated { PanesView.recycle(sink) } }
+            })
+            terminal.setVisible(visible)
+        }
+        for pane in panes {
+            guard let card = cards[pane.blockID] else { continue }
+            card.header.update(pane)
+            card.focused = pane.isFocused && panes.count > 1
+            card.floating = pane.isFloating
+        }
+        // z-order: tiled first, floating above, in the server's order
+        for pane in panes { if let card = cards[pane.blockID] { addSubview(card, positioned: .above, relativeTo: nil) } }
+        order = panes
+        dividers.forEach { $0.removeFromSuperview() }
+        dividers = splits.map { split in
+            let divider = DividerView(split: split)
+            divider.onDrag = { [weak self] split, point in self?.drag(split, to: point) }
+            addSubview(divider)
+            return divider
+        }
+        needsLayout = true
+    }
+
+    /// A terminal view from the shared pool (or a new one), wired to this session.
+    private func takeTerminal() -> TerminalView? {
+        let view: TerminalView
+        if let pooled = Self.pool.popLast() {
+            view = pooled
+        } else {
+            view = TerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            guard view.createSurface() else { return nil }
+        }
+        view.delegate = delegateProxy
+        view.shortcutHandler = { [weak self] event in self?.shortcutHandler?(event) ?? false }
+        let controller = self.controller
+        view.writeHandler = { [weak view, weak controller] data in
+            guard let id = view?.paneID else { return }
+            controller?.write(data, to: id)
+        }
+        return view
+    }
+
+    private static func recycle(_ view: TerminalView) {
+        view.setVisible(false)
+        view.onFocus = nil
+        Self.pool.append(view)
+    }
+
+    private lazy var delegateProxy = SizeProxy(owner: self)
+
+    func setVisible(_ visible: Bool) {
+        self.visible = visible
+        for terminal in allTerminals {
+            terminal.setVisible(visible)
+            terminal.setWindowFocused(visible && terminal === focusedTerminal)
+        }
+    }
+
+    // MARK: Layout
+
+    private func frame(for rect: UnitRect, floating: Bool) -> NSRect {
+        let half = Self.gap / 2
+        var f = NSRect(x: rect.x * bounds.width, y: rect.y * bounds.height,
+                       width: rect.w * bounds.width, height: rect.h * bounds.height)
+        guard !floating else { return f.integral }
+        if rect.x > 0.0001 { f.origin.x += half; f.size.width -= half }
+        if rect.x + rect.w < 0.9999 { f.size.width -= half }
+        if rect.y > 0.0001 { f.origin.y += half; f.size.height -= half }
+        if rect.y + rect.h < 0.9999 { f.size.height -= half }
+        return f.integral
+    }
+
+    override func layout() {
+        super.layout()
+        for pane in order { cards[pane.blockID]?.frame = frame(for: pane.rect, floating: pane.isFloating) }
+        for divider in dividers {
+            let s = divider.split
+            let area = NSRect(x: s.rect.x * bounds.width, y: s.rect.y * bounds.height,
+                              width: s.rect.w * bounds.width, height: s.rect.h * bounds.height)
+            if s.direction == .horizontal {
+                divider.frame = NSRect(x: area.minX + area.width * s.ratio - Self.gap / 2, y: area.minY, width: Self.gap, height: area.height)
+            } else {
+                divider.frame = NSRect(x: area.minX, y: area.minY + area.height * s.ratio - Self.gap / 2, width: area.width, height: Self.gap)
+            }
+        }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private var lastDragSent = Date.distantPast
+    private func drag(_ split: SplitInfo, to point: NSPoint) {
+        let p = point
+        let area = NSRect(x: split.rect.x * bounds.width, y: split.rect.y * bounds.height,
+                          width: split.rect.w * bounds.width, height: split.rect.h * bounds.height)
+        let ratio = split.direction == .horizontal ? (p.x - area.minX) / max(area.width, 1) : (p.y - area.minY) / max(area.height, 1)
+        // ~60 updates a second is plenty; the server answers each with a new view.
+        guard Date().timeIntervalSince(lastDragSent) > 0.016 else { return }
+        lastDragSent = Date()
+        onResize?(split, Double(ratio))
+    }
+}
+
+/// Routes each terminal's proposed grid to its block.
+@MainActor
+final class SizeProxy: TerminalViewDelegate {
+    weak var owner: PanesView?
+    init(owner: PanesView) { self.owner = owner }
+    nonisolated func terminalView(_ view: TerminalView, proposedColumns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
+        MainActor.assumeIsolated {
+            guard let id = view.paneID else { return }
+            owner?.controller?.resize(id, cols: proposedColumns, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
+        }
+    }
+}

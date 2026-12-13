@@ -1,0 +1,98 @@
+# Rex Float
+
+A floating macOS panel for Rex (by Superlogical) terminal sessions. Press a hotkey to show it over any
+app, including fullscreen Spaces, and press it again to hide it. It connects to your local Rex server and shows the
+same sessions, tabs and panes as Rex.app: switching sessions, remote hosts, splits, activity, and the same theme
+and font.
+
+Unofficial. Not affiliated with Superlogical.
+
+## Prerequisites
+
+- macOS 15 or later on Apple Silicon.
+- Rex installed and its server running. Tested with Rex 1.0.1 (API rev 31).
+- Remote sessions only: a host added in Rex (`rex hosts`), reachable with `ssh` and key-based login with no
+  password prompt.
+- Building from source only: Xcode or the Command Line Tools (`xcode-select --install`).
+
+## Install
+
+Download `RexFloat-*-macos-arm64.zip` from [Releases](../../releases), unzip it and move `RexFloat.app` to
+`/Applications`. The app is not notarized, so remove the quarantine flag once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/RexFloat.app
+open /Applications/RexFloat.app
+```
+
+### Build from source
+
+```sh
+scripts/fetch-ghostty.sh     # pinned GhosttyNextKit renderer (~140 MB, SHA-256 checked)
+scripts/build-app.sh         # -> .build/RexFloat.app
+open .build/RexFloat.app
+```
+
+## Usage
+
+The app runs from the menu bar and has no Dock icon.
+
+- **⌘⇧E** shows or hides the panel. **⌘⇧P** pins it: with `hideOnFocusLoss` on, a pinned panel stays open when you click elsewhere.
+- To move the panel, drag the empty part of the tab bar. To resize it, drag its edges. Its position is
+  remembered. To put it back in the default place, use Reset Panel Position in the menu bar menu.
+- Session name (top left) or **⌘K**: session switcher. **⌘1–⌘9** opens a session, **⌘N** creates a new one, and
+  "Add Remote Host…" adds a host.
+- Tabs: **⌘T** new, **⌘1–⌘9** go to tab, **⌘[** / **⌘]** previous / next. Double-click a tab to rename it.
+- Panes: **⌘D** split right, **⌘⇧D** split down, **⌘W** close, **⌘⇧↩** zoom, **⌘⌥ arrows** move focus. Drag a
+  divider to resize.
+- The eye button opens Show Activity, which lists panes that are working, waiting for input, done or failed, across
+  all sessions.
+
+### Config file
+
+The optional config file is `~/.config/rexfloat/config.json`. Every key is optional, and the app never writes to
+this file.
+
+```json
+{
+  "hotkey": "cmd+shift+e",
+  "widthPercent": 80,
+  "heightPercent": 80,
+  "edge": "center",
+  "hideOnFocusLoss": false,
+  "sessionCache": 5,
+  "fontSize": 13
+}
+```
+
+`edge` can be `center`, `top`, `bottom`, `left` or `right`. `sessionCache` is how many sessions stay connected in
+the background so that switching to them is instant.
+
+## Limitations
+
+- Supports only Apple Silicon. The app is ad-hoc signed and not notarized.
+- Depends on Rex's internal API and snapshot format, so a new Rex version may break it.
+- Not implemented yet:
+  - floating panes (they are shown but can't be moved);
+  - the keymap button and Rex's custom key bindings;
+  - undo close (⌘⇧T);
+  - tab bar position settings.
+- It reads theme and font from Rex.app's settings. Changing the system appearance requires restarting the app.
+- Only one Rex Float client can own a pane at a time, just like a second Rex window.
+- To keep switching instant, it connects in the background to the first few sessions in the switcher. For remote
+  hosts, this means it opens ssh connections to them at startup.
+- It connects only to the local Rex socket, and to remote hosts only through ssh tunnels to their Unix sockets. It
+  opens no TCP ports, sends no telemetry and never writes terminal content to disk.
+
+## Development
+
+```sh
+scripts/test-unit.sh                                 # offline protocol checks
+scripts/test-live.sh                                 # against the running Rex server (creates and removes test sessions)
+REXFLOAT_TEST_HOST=<host> scripts/test-live.sh       # also the remote-host checks
+```
+
+## License
+
+MIT. The bundled renderer is [GhosttyNextKit](https://github.com/manaflow-ai/ghostty-next), a fork of
+[Ghostty](https://ghostty.org) (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

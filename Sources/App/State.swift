@@ -1,0 +1,41 @@
+import AppKit
+import RexModel
+
+/// The only thing Rex Float remembers: which session it showed last and on which host (IDs, never terminal content).
+/// `~/.config/rexfloat/state.json`, written by the app, never read by Rex.
+enum State {
+    struct Stored: Codable { var lastSessionID: String?; var lastHost: RemoteHost?; var panelFrame: [Double]? }
+
+    private static var url: URL {
+        if let override = ProcessInfo.processInfo.environment["REXFLOAT_STATE"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        return URL(fileURLWithPath: NSHomeDirectory()).appending(path: ".config/rexfloat/state.json")
+    }
+
+    static func load() -> Stored {
+        guard let data = FileManager.default.contents(atPath: url.path),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return Stored() }
+        return stored
+    }
+
+    static func save(panelFrame: NSRect?) {
+        var stored = load()
+        stored.panelFrame = panelFrame.map { [$0.origin.x, $0.origin.y, $0.width, $0.height] }
+        write(stored)
+    }
+
+    static func save(lastSessionID: String, host: RemoteHost?) {
+        var stored = load()
+        stored.lastSessionID = lastSessionID
+        stored.lastHost = host
+        write(stored)
+    }
+
+    private static func write(_ stored: Stored) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(stored) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}

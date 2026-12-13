@@ -1,0 +1,739 @@
+import AppKit
+import Carbon.HIToolbox
+import Chrome
+import FloatPanel
+import RexModel
+import RexProtocol
+import TerminalSurface
+
+/// Receives one session's events on arbitrary threads and routes them to the main thread.
+final class SessionBridge: SessionControllerDelegate, @unchecked Sendable {
+    weak var app: RexFloatApp?
+    weak var slot: SessionSlot?
+
+    func sessionStateChanged(_ state: ConnectionState) {
+        DispatchQueue.main.async { [weak app, weak slot] in
+            MainActor.assumeIsolated { if let slot { app?.slot(slot, changedState: state) } }
+        }
+    }
+    func sessionModelChanged(_ model: SessionViewModel) {
+        DispatchQueue.main.async { [weak app, weak slot] in
+            MainActor.assumeIsolated { if let slot { app?.slot(slot, changedModel: model) } }
+        }
+    }
+}
+
+/// One session kept connected: its controller, its panes and what it last showed. Recently used
+/// sessions stay live in the background, so switching back to them is instant (no reconnect, no
+/// new snapshots, no ssh). Hidden ones give their blocks back and don't render.
+@MainActor
+final class SessionSlot {
+    let controller: SessionController
+    let bridge: SessionBridge
+    let panes: PanesView
+    var model = SessionViewModel.empty
+    var state: ConnectionState = .connecting
+    var lastUsed = Date()
+    var host: RemoteHost?
+    var key: String? { model.sessionID.isEmpty ? nil : SessionSlot.key(model.sessionID, model.hostID) }
+    static func key(_ id: String, _ hostID: String?) -> String { (hostID ?? "") + "|" + id }
+
+    init(controller: SessionController, bridge: SessionBridge, panes: PanesView) {
+        self.controller = controller
+        self.bridge = bridge
+        self.panes = panes
+    }
+}
+
+/// Lays out tab bar, panes and the popovers without Auto Layout.
+@MainActor
+final class ContainerView: NSView {
+    let tabBar = TabBarView()
+    private(set) var panes = PanesView()
+    let switcher = SwitcherView(frame: .zero)
+    let activity = ActivityView(frame: .zero)
+    let notice = NSTextField(labelWithString: "")
+    var palette = ChromePalette.fallback {
+        didSet {
+            layer?.backgroundColor = palette.chrome.cgColor
+            panes.palette = palette
+        }
+    }
+    static let inset: CGFloat = 12
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 450))
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        addSubview(panes)
+        addSubview(tabBar)
+        notice.alignment = .center
+        notice.font = .systemFont(ofSize: 13, weight: .medium)
+        notice.textColor = .white
+        notice.drawsBackground = true
+        notice.backgroundColor = NSColor.black.withAlphaComponent(0.72)
+        notice.wantsLayer = true
+        notice.layer?.cornerRadius = 6
+        notice.isHidden = true
+        addSubview(notice)
+        switcher.isHidden = true
+        addSubview(switcher)
+        activity.isHidden = true
+        addSubview(activity)
+        palette = .fallback
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        let barHeight = TabBarView.height
+        let inset = Self.inset
+        tabBar.frame = NSRect(x: 0, y: bounds.height - barHeight, width: bounds.width, height: barHeight)
+        panes.frame = NSRect(x: inset, y: inset, width: bounds.width - 2 * inset, height: bounds.height - barHeight - inset + 2)
+        let width = min(SwitcherView.width, bounds.width - 40)
+        let height = min(switcher.preferredHeight, bounds.height - barHeight - 16)
+        switcher.frame = NSRect(x: min(bounds.width - width - 20, 84), y: bounds.height - barHeight - height + 4, width: width, height: height)
+        let aw = min(ActivityView.width, bounds.width - 40)
+        let ah = min(activity.preferredHeight, bounds.height - barHeight - 16)
+        let anchor = tabBar.activityAnchor
+        activity.frame = NSRect(x: min(max(anchor.midX - aw / 2, 20), bounds.width - aw - 12), y: bounds.height - barHeight - ah + 4,
+                                width: aw, height: ah)
+        if !notice.isHidden { placeNotice() }
+    }
+
+    /// Shows another session's panes in place of the current ones.
+    func setPanes(_ newPanes: PanesView) {
+        guard newPanes !== panes else { return }
+        panes.removeFromSuperview()
+        panes = newPanes
+        newPanes.palette = palette
+        addSubview(newPanes, positioned: .below, relativeTo: tabBar)
+        needsLayout = true
+    }
+
+    func placeNotice() {
+        notice.sizeToFit()
+        notice.frame.origin = NSPoint(x: (bounds.width - notice.frame.width) / 2,
+                                      y: bounds.height - TabBarView.height - notice.frame.height - 16)
+    }
+}
+
+@main
+@MainActor
+final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, SwitcherDelegate, ActivityDelegate {
+    private var panel: FloatPanel!
+    private var slots: [SessionSlot] = []
+    private var activeSlot: SessionSlot?
+    private var controller: SessionController? { activeSlot?.controller }
+    private var baseSettings = SessionSettings()
+    private var container: ContainerView!
+    private var stateNotice: String?
+    private var model = SessionViewModel.empty
+    private var statusItem: NSStatusItem?
+    private var toggleHotKey: GlobalHotKey?
+    private var statusLine = NSMenuItem(title: "Connecting…", action: nil, keyEquivalent: "")
+    private var pinItem: NSMenuItem?
+    private var config = Config()
+    private var warning: String?
+
+    static func main() {
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        let delegate = RexFloatApp()
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let loaded = Config.load()
+        config = loaded.config
+        warning = loaded.warning
+
+        var overrides = AppearanceOverrides()
+        overrides.fontFamily = config.fontFamily
+        overrides.fontSize = config.fontSize
+        overrides.paddingX = config.paddingX
+        overrides.paddingY = config.paddingY
+        overrides.themeID = config.theme
+        overrides.optionAsAlt = config.optionAsAlt
+        overrides.rexAppPath = config.rexApp
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        guard GhosttyRuntime.shared.start(configText: RexAppearance.configText(dark: dark, overrides: overrides)) else {
+            fail("libghostty could not start")
+            return
+        }
+
+        var settings = SessionSettings()
+        if let socket = config.socket { settings.socketPath = socket }
+        baseSettings = settings
+        settings.sessionLabel = config.session
+        let stored = State.load()
+        settings.preferredSessionID = stored.lastSessionID
+        settings.preferredHost = stored.lastHost
+
+        container = ContainerView()
+        container.tabBar.delegate = self
+        container.switcher.delegate = self
+        container.activity.delegate = self
+        let source = RexAppearance.themeSource(dark: dark, overrides: overrides)
+        let palette = Self.palette(from: source)
+        container.palette = palette
+        container.tabBar.palette = palette
+        container.switcher.palette = palette
+        container.activity.palette = palette
+
+        panel = FloatPanel(content: container, layout: config.layout)
+        panel.shortcutHandler = { [weak self] event in self?.handleShortcut(event) ?? false }
+        if let f = stored.panelFrame, f.count == 4 { panel.savedFrame = NSRect(x: f[0], y: f[1], width: f[2], height: f[3]) }
+        panel.onFrameChange = { frame in State.save(panelFrame: frame == .zero ? nil : frame) }
+        panel.onVisibilityChange = { [weak self] visible in self?.visibilityChanged(visible) }
+        panel.onPinChange = { [weak self] pinned in self?.pinItem?.state = pinned ? .on : .off }
+        activate(makeSlot(settings: settings))
+
+        installOutsideClickMonitor()
+        buildMenu()
+        registerHotKey()
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.statusLine.title = "Appearance changed: restart to apply" } }
+
+        panel.prewarm()
+        runDebugFlags()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        toggleHotKey?.unregister()
+        for slot in slots { slot.controller.setActive(false); slot.controller.stop() }
+        HostTunnels.shared.closeAll()
+    }
+
+    private func runDebugFlags() {
+        let args = CommandLine.arguments
+        if args.contains("--measure") {
+            DebugDriver.measure(panel: panel) { NSApp.terminate(nil) }
+            return
+        }
+        guard args.contains("--show") || args.contains("--screenshot") || args.contains("--type") else { return }
+        panel.show()
+        if let text = DebugDriver.value(after: "--type") {
+            let decoded = text.replacingOccurrences(of: "\\r", with: "\r")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [self] in
+                MainActor.assumeIsolated {
+                    if let terminal = container.panes.focusedTerminal { DebugDriver.type(decoded, into: terminal, window: panel) }
+                }
+            }
+        }
+        if args.contains("--activity") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in MainActor.assumeIsolated { tabBarOpenActivity() } }
+        }
+        if let ms = DebugDriver.value(after: "--split") {
+            // dev: split the focused pane (right) after a moment, to look at the layout
+            _ = ms
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [self] in
+                MainActor.assumeIsolated { if let b = model.panes.first(where: \.isFocused)?.blockID { controller?.split(b, .right) } }
+            }
+        }
+        if args.contains("--move-test") {
+            // dev: move and resize like a user would, hide, show: the panel must come back where it was left.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                MainActor.assumeIsolated {
+                    print("start", panel.frame)
+                    panel.setFrame(NSRect(x: 100, y: 120, width: 700, height: 450), display: true)
+                    NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: panel)
+                    panel.hide()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+                        MainActor.assumeIsolated {
+                            panel.show()
+                            print("after show", panel.frame, "container", container.frame.size)
+                        }
+                    }
+                }
+            }
+        }
+        if let label = DebugDriver.value(after: "--bench-switch") { benchSwitch(toRemoteLabel: label) }
+        if args.contains("--switcher") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in MainActor.assumeIsolated { openSwitcher() } }
+        }
+        if let n = DebugDriver.value(after: "--press-cmd") {
+            // dev: ⌘<n> through the panel, as a real key press would arrive (focus is in the switcher's field)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [self] in
+                MainActor.assumeIsolated {
+                    if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                windowNumber: panel.windowNumber, context: nil, characters: n,
+                                                charactersIgnoringModifiers: n, isARepeat: false, keyCode: 0) {
+                        print("handled:", panel.performKeyEquivalent(with: e))
+                    }
+                }
+            }
+        }
+        if let path = DebugDriver.value(after: "--screenshot") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (args.contains("--switcher") || args.contains("--activity") ? 9.0 : (args.contains("--split") ? 6.0 : 4.0))) { [self] in
+                MainActor.assumeIsolated {
+                    let ok = DebugDriver.screenshot(of: panel, to: path)
+                    print(ok ? "screenshot saved" : "screenshot failed")
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
+
+    /// dev: time switching to a remote session (cold), back, and to it again (cached). Prints timings only.
+    private func benchSwitch(toRemoteLabel label: String) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            let home = activeSlot!
+            final class Box: @unchecked Sendable { var remote: SessionSummary?; let lock = NSLock() }
+            let box = Box()
+            await controller?.listSessions { group in
+                if let s = group.sessions.first(where: { $0.label == label && $0.host != nil }) { box.lock.lock(); box.remote = s; box.lock.unlock() }
+            }
+            guard let remote = box.remote else { print("bench: remote session not found"); NSApp.terminate(nil); return }
+            @MainActor func waitShown(_ id: String) async -> Double {
+                let start = Date()
+                while Date().timeIntervalSince(start) < 30 {
+                    if let slot = activeSlot, slot.model.sessionID == id, case .connected = slot.state,
+                       !slot.panes.allTerminals.isEmpty, slot.panes.allTerminals.allSatisfy({ $0.alphaValue == 1 }) {
+                        return Date().timeIntervalSince(start) * 1000
+                    }
+                    try? await Task.sleep(nanoseconds: 2_000_000)
+                }
+                if let slot = activeSlot {
+                    print("bench: timeout; active", slot.model.sessionID.suffix(6), slot.state, slot.panes.allTerminals.map(\.alphaValue),
+                          "slots", slots.map { String($0.model.sessionID.suffix(6)) })
+                }
+                return -1
+            }
+            openSession(id: remote.id, host: remote.host)
+            print(String(format: "bench: remote cold %.0f ms", await waitShown(remote.id)))
+            openSession(id: home.model.sessionID, host: home.host)
+            print(String(format: "bench: back to local (cached) %.0f ms", await waitShown(home.model.sessionID)))
+            openSession(id: remote.id, host: remote.host)
+            print(String(format: "bench: remote again (cached) %.0f ms", await waitShown(remote.id)))
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func fail(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Rex Float"
+        alert.informativeText = message
+        alert.runModal()
+        NSApp.terminate(nil)
+    }
+
+    // MARK: Menu and shortcut
+
+    private func buildMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.title = "Rex Float"
+        let menu = NSMenu()
+        menu.addItem(statusLine)
+        if let warning { menu.addItem(withTitle: warning, action: nil, keyEquivalent: "") }
+        menu.addItem(.separator())
+        let toggle = NSMenuItem(title: "Toggle Panel", action: #selector(togglePanel), keyEquivalent: "")
+        toggle.target = self
+        menu.addItem(toggle)
+        let pin = NSMenuItem(title: "Keep Panel Open (⌘⇧P)", action: #selector(togglePin), keyEquivalent: "")
+        pin.target = self
+        menu.addItem(pin)
+        pinItem = pin
+        let reset = NSMenuItem(title: "Reset Panel Position", action: #selector(resetPanelFrame), keyEquivalent: "")
+        reset.target = self
+        menu.addItem(reset)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Rex Float", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func registerHotKey() {
+        let spec = config.hotkey ?? "cmd+shift+e"
+        guard let parsed = ShortcutParser.parse(spec) else {
+            statusLine.title = "Invalid shortcut “\(spec)”"
+            return
+        }
+        let hotKey = GlobalHotKey(id: 1) { [weak self] in self?.togglePanel() }
+        let status = hotKey.register(keyCode: parsed.keyCode, modifiers: parsed.modifiers)
+        if status != noErr { statusLine.title = "Shortcut \(spec) unavailable (\(status))" }
+        toggleHotKey = hotKey
+    }
+
+    @objc private func togglePanel() { panel.toggle() }
+    @objc private func resetPanelFrame() { panel.resetFrame() }
+
+    @objc private func togglePin() {
+        panel.togglePinned()
+    }
+
+    // MARK: State
+
+    // MARK: Session cache
+
+    private var cacheSize: Int { max(config.sessionCache ?? 5, 1) }
+    private var preloadStarted = false
+    private var preloading = false
+
+    /// Connects to the first sessions of the switcher (⌘1…⌘5: this Mac first, then remote hosts) in
+    /// the background, so the first switch to any of them is instant too.
+    private func preload() {
+        guard !preloading, let controller else { return }
+        preloading = true
+        final class Collected: @unchecked Sendable {
+            let lock = NSLock(); var groups: [HostGroup] = []
+            func add(_ g: HostGroup) {
+                lock.lock(); defer { lock.unlock() }
+                if let i = groups.firstIndex(where: { $0.host?.id == g.host?.id }) { groups[i] = g } else { groups.append(g) }
+            }
+        }
+        let collected = Collected()
+        Task { @MainActor in
+            await controller.listSessions { collected.add($0) }
+            collected.lock.lock(); let groups = collected.groups; collected.lock.unlock()
+            let wanted = groups.flatMap(\.sessions).prefix(cacheSize)
+            for session in wanted where !slots.contains(where: { $0.key == SessionSlot.key(session.id, session.host?.id) }) {
+                guard slots.count < cacheSize else { break }
+                _ = makeSlot(settings: baseSettings, open: (session.id, session.host, nil))
+            }
+            preloading = false
+        }
+    }
+
+    private func makeSlot(settings: SessionSettings, open target: (id: String, host: RemoteHost?, focus: String?)? = nil) -> SessionSlot {
+        let bridge = SessionBridge()
+        let controller = SessionController(settings: settings, delegate: bridge)
+        let panes = PanesView()
+        let slot = SessionSlot(controller: controller, bridge: bridge, panes: panes)
+        slot.host = target?.host ?? settings.preferredHost
+        bridge.app = self
+        bridge.slot = slot
+        panes.controller = controller
+        panes.palette = container.palette
+        panes.shortcutHandler = { [weak self] event in self?.handleShortcut(event) ?? false }
+        panes.onPaneAction = { [weak self] block, action in self?.perform(action, on: block) }
+        panes.onFocusPane = { [weak slot] block in
+            guard let slot, slot.model.panes.first(where: \.isFocused)?.blockID != block else { return }
+            slot.controller.focusBlock(block)
+        }
+        panes.onResize = { [weak slot] split, ratio in slot?.controller.resizeSplit(split, ratio: ratio) }
+        controller.onSessionResolved = { [weak self, weak slot] id, _, host in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    slot?.host = host
+                    if let slot, slot === self?.activeSlot { State.save(lastSessionID: id, host: host) }
+                }
+            }
+        }
+        if let target { controller.switchSession(id: target.id, host: target.host, focusBlock: target.focus) }
+        controller.start()
+        slots.append(slot)
+        return slot
+    }
+
+    /// Shows a session: from the cache when it is already live, else connects to it.
+    private func openSession(id: String, host: RemoteHost?, focusBlock: String? = nil) {
+        let key = SessionSlot.key(id, host?.id)
+        if let slot = slots.first(where: { $0.key == key }) {
+            activate(slot)
+            if let focusBlock { slot.controller.focusBlock(focusBlock) }
+            return
+        }
+        activate(makeSlot(settings: baseSettings, open: (id, host, focusBlock)))
+    }
+
+    private func activate(_ slot: SessionSlot) {
+        let previous = activeSlot
+        if previous !== slot {
+            previous?.controller.setActive(false)
+            previous?.panes.setVisible(false)
+        }
+        activeSlot = slot
+        slot.lastUsed = Date()
+        container.setPanes(slot.panes)
+        let visible = panel?.isVisible ?? false
+        slot.panes.setVisible(visible)
+        slot.controller.setActive(visible)
+        if let sid = slot.model.sessionID.isEmpty ? nil : slot.model.sessionID { State.save(lastSessionID: sid, host: slot.host) }
+        show(slot.state)
+        apply(slot.model)
+        evict()
+    }
+
+    /// Keeps the most recently used sessions; the rest disconnect.
+    private func evict() {
+        while slots.count > cacheSize {
+            guard let victim = slots.filter({ $0 !== activeSlot }).min(by: { $0.lastUsed < $1.lastUsed }) else { return }
+            drop(victim)
+        }
+    }
+
+    private func drop(_ slot: SessionSlot) {
+        slots.removeAll { $0 === slot }
+        slot.controller.setActive(false)
+        slot.controller.stop()  // its panes finish and hand their terminal views back to the pool
+    }
+
+    func slot(_ slot: SessionSlot, changedState state: ConnectionState) {
+        slot.state = state
+        if ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_STATES"] == "1" {
+            print("state", slot.host?.label ?? "local", String(slot.model.sessionID.suffix(6)), state)
+        }
+        if case .connected = state, !preloadStarted, slot === activeSlot {
+            preloadStarted = true
+            preload()
+        }
+        if slot === activeSlot { show(state) }
+    }
+
+    func slot(_ slot: SessionSlot, changedModel model: SessionViewModel) {
+        slot.model = model
+        // Two slots that ended up on the same session (one fell back): keep one.
+        if let key = slot.key, let twin = slots.first(where: { $0 !== slot && $0.key == key }) {
+            drop(twin === activeSlot ? slot : twin)
+            if twin === activeSlot { return }
+        }
+        if slot === activeSlot {
+            apply(model)
+        } else {
+            slot.panes.apply(panes: model.panes, splits: model.splits)  // keep its streams in step while hidden
+        }
+    }
+
+    func show(_ state: ConnectionState) {
+        switch state {
+        case .connecting:
+            statusLine.title = "Connecting…"
+            stateNotice = "Connecting to Rex…"
+        case .connected(let label):
+            statusLine.title = "Session: \(label)"
+            stateNotice = nil
+        case .disconnected(let reason):
+            statusLine.title = "Disconnected: \(reason)"
+            stateNotice = "Disconnected — reconnecting…"
+        case .incompatible(let reason):
+            statusLine.title = reason
+            stateNotice = reason
+        }
+        refreshNotice()
+    }
+
+    func apply(_ model: SessionViewModel) {
+        self.model = model
+        container.tabBar.update(model)
+        container.panes.apply(panes: model.panes, splits: model.splits)
+        focusModelPane()
+        container.switcher.currentSessionID = model.sessionID
+        container.switcher.currentHostID = model.hostID
+        refreshNotice()
+    }
+
+    private func refreshNotice() {
+        let text = stateNotice ?? (model.tabs.isEmpty && !model.sessionID.isEmpty ? "No windows — press ⌘T for a new tab" : nil)
+        guard let text else { container.notice.isHidden = true; return }
+        container.notice.stringValue = "  \(text)  "
+        container.notice.isHidden = false
+        container.placeNotice()
+    }
+
+    static func palette(from source: [String: Any]?) -> ChromePalette {
+        var palette = ChromePalette.fallback
+        func color(_ hex: String?) -> NSColor? {
+            guard let hex, hex.hasPrefix("#"), hex.count == 7, let value = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+            return NSColor(srgbRed: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                           blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+        }
+        guard let source else { return palette }
+        if let c = color(source["background"] as? String) { palette.background = c }
+        if let c = color(source["foreground"] as? String) { palette.foreground = c }
+        let ansi = source["ansi"] as? [String] ?? []
+        if ansi.count >= 16 {
+            palette.error = color(ansi[1]) ?? palette.error
+            palette.done = color(ansi[2]) ?? palette.done
+            palette.working = color(ansi[3]) ?? palette.working
+            palette.accent = color(ansi[4]) ?? palette.accent
+            palette.blocked = color(ansi[5]) ?? palette.blocked
+        }
+        return palette
+    }
+
+    // MARK: Shortcuts (defaults of Rex for Mac; the server keymap arrives in M3)
+
+    private func handleShortcut(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags == .command, !container.switcher.isHidden {
+            if let n = Int(key), container.switcher.chooseShortcut(n) { return true }
+            if key == "n" { container.switcher.dismiss(); switcherCreate(label: nil, host: nil); return true }
+            if key == "k" { container.switcher.dismiss(); return true }
+            // ⌘C/⌘V/⌘A and the rest belong to the filter field while a popover is open.
+            return false
+        }
+        if !container.activity.isHidden { return false }
+        if flags == .command {
+            switch key {
+            case "t": controller?.newTab(near: focusedBlock); return true
+            case "w":
+                if let block = focusedBlock { controller?.closeBlock(block) }
+                else if let active = model.tabs.first(where: \.isActive) { controller?.closeTab(active.windowID) }
+                return true
+            case "d": if let block = focusedBlock { controller?.split(block, .right) }; return true
+            case "[": controller?.focusPreviousPane(); return true
+            case "]": controller?.focusNextPane(); return true
+            case "k": openSwitcher(); return true
+            case "n": switcherCreate(label: nil, host: nil); return true
+            case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+                guard let number = Int(key), !model.tabs.isEmpty else { return true }
+                let index = number == 9 ? model.tabs.count - 1 : number - 1
+                if index < model.tabs.count { controller?.focusTab(model.tabs[index].windowID) }
+                return true
+            default: return false
+            }
+        }
+        if flags == [.command, .option] {
+            switch Int(event.keyCode) {
+            case kVK_LeftArrow: controller?.focusDirection("left"); return true
+            case kVK_RightArrow: controller?.focusDirection("right"); return true
+            case kVK_UpArrow: controller?.focusDirection("up"); return true
+            case kVK_DownArrow: controller?.focusDirection("down"); return true
+            default: break
+            }
+        }
+        if flags == [.command, .shift] {
+            switch Int(event.keyCode) {
+            case kVK_ANSI_D: if let block = focusedBlock { controller?.split(block, .down) }; return true
+            case kVK_Return: if let block = focusedBlock { controller?.toggleZoom(block) }; return true
+            case kVK_ANSI_W: if let active = model.tabs.first(where: \.isActive) { controller?.closeTab(active.windowID) }; return true
+            case kVK_ANSI_RightBracket: controller?.focusNextTab(); return true
+            case kVK_ANSI_LeftBracket: controller?.focusPreviousTab(); return true
+            default: return false
+            }
+        }
+        if Int(event.keyCode) == kVK_Tab && flags == .control { controller?.focusNextTab(); return true }
+        if Int(event.keyCode) == kVK_Tab && flags == [.control, .shift] { controller?.focusPreviousTab(); return true }
+        return false
+    }
+
+    private func openSwitcher() {
+        guard container.switcher.isHidden else { container.switcher.dismiss(); return }
+        container.activity.dismiss()
+        container.switcher.present()
+    }
+
+    private var focusedBlock: String? { model.panes.first(where: \.isFocused)?.blockID ?? model.panes.first?.blockID }
+
+    private func perform(_ action: PaneAction, on block: String) {
+        switch action {
+        case .splitRight: controller?.split(block, .right)
+        case .splitDown: controller?.split(block, .down)
+        case .zoom: controller?.toggleZoom(block)
+        case .close: controller?.closeBlock(block)
+        }
+    }
+
+    /// Keyboard goes to the pane the server says is focused, unless a popover is typing.
+    private func focusModelPane() {
+        guard panel.isKeyWindow || panel.isVisible, container.switcher.isHidden, container.activity.isHidden,
+              let terminal = container.panes.focusedTerminal else { return }
+        if panel.firstResponder !== terminal { focusTerminal() }
+        for t in container.panes.allTerminals { t.setWindowFocused(panel.isVisible && t === terminal) }
+    }
+
+    private func focusTerminal() {
+        if let terminal = container.panes.focusedTerminal { panel.makeFirstResponder(terminal) }
+    }
+
+    // MARK: ActivityDelegate
+
+    func tabBarOpenActivity() {
+        guard container.activity.isHidden else { container.activity.dismiss(); return }
+        container.switcher.dismiss()
+        container.tabBar.activityOpen = true
+        container.activity.present()
+    }
+
+    func activityLoad(onItems: @escaping @Sendable (RemoteHost?, [ActivityItem]) -> Void) {
+        Task { await controller?.listActivity(onItems: onItems) }
+    }
+
+    func activityChoose(_ item: ActivityItem) {
+        if item.sessionID == model.sessionID && item.host?.id == model.hostID {
+            controller?.focusBlock(item.blockID)
+        } else {
+            openSession(id: item.sessionID, host: item.host, focusBlock: item.blockID)
+        }
+    }
+
+    func activityDismiss() {
+        container.tabBar.activityOpen = false
+        focusTerminal()
+    }
+
+    // MARK: TabBarDelegate
+
+    func tabBarSelect(_ windowID: String) { controller?.focusTab(windowID); focusTerminal() }
+    func tabBarClose(_ windowID: String) { controller?.closeTab(windowID) }
+    func tabBarNewTab() { controller?.newTab(near: focusedBlock); focusTerminal() }
+    func tabBarRename(_ windowID: String, to label: String) { controller?.renameTab(windowID, to: label) }
+    func tabBarOpenSwitcher() { openSwitcher() }
+    func tabBarHidePanel() { panel.hide() }
+
+    // MARK: SwitcherDelegate
+
+    func switcherChoose(_ session: SessionSummary) {
+        focusTerminal()
+        if session.id != model.sessionID || session.host?.id != model.hostID { openSession(id: session.id, host: session.host) }
+    }
+
+    func switcherCreate(label: String?, host: RemoteHost?) {
+        focusTerminal()
+        let name = label ?? "session-" + String(UUID().uuidString.prefix(4)).lowercased()
+        Task { @MainActor in
+            if let id = await controller?.createSession(label: name, host: host) { openSession(id: id, host: host) }
+        }
+    }
+
+    func switcherAddHost(destination: String) {
+        focusTerminal()
+        Task { @MainActor in
+            let ok = await controller?.addHost(destination: destination) ?? false
+            stateNotice = ok ? nil : "Could not add host"
+            refreshNotice()
+            if !ok { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in stateNotice = nil; refreshNotice() } }
+        }
+    }
+
+    func switcherDismiss() {
+        preload()  // new sessions may have appeared
+        focusTerminal()
+    }
+
+    func switcherLoad(onGroup: @escaping @Sendable (HostGroup) -> Void) {
+        Task { await controller?.listSessions(onGroup: onGroup) }
+    }
+
+    private func installOutsideClickMonitor() {
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, event.window === self.panel else { return event }
+                for popover in [self.container.switcher as NSView, self.container.activity] where !popover.isHidden {
+                    let point = popover.convert(event.locationInWindow, from: nil)
+                    if popover.bounds.contains(point) { return event }
+                    if popover === self.container.switcher { self.container.switcher.dismiss() } else { self.container.activity.dismiss() }
+                    return nil
+                }
+                return event
+            }
+        }
+    }
+
+    private func visibilityChanged(_ visible: Bool) {
+        if !visible { container.switcher.dismiss(); container.activity.dismiss() }
+        container.panes.setVisible(visible)
+        controller?.setActive(visible)
+        if visible { focusModelPane() }
+    }
+
+}

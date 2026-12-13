@@ -1,0 +1,178 @@
+import Foundation
+import RexProtocol
+
+/// A remote Rex server, as the local server lists it in `hosts.list`.
+public struct RemoteHost: Equatable, Sendable, Codable {
+    public let id: String
+    public let label: String
+    /// `ssh://user@host`: handed to the system `ssh` exactly as Rex's own client does.
+    public let destination: String
+    public init(id: String, label: String, destination: String) {
+        self.id = id; self.label = label; self.destination = destination
+    }
+}
+
+public struct SessionSummary: Equatable, Sendable {
+    public let id: String
+    public let label: String
+    /// nil for the local Mac.
+    public let host: RemoteHost?
+}
+
+public struct HostGroup: Equatable, Sendable {
+    public let host: RemoteHost?
+    public var sessions: [SessionSummary]
+    public var error: String?
+    /// A placeholder while the host's tunnel comes up.
+    public var loading = false
+    public var title: String { host?.label ?? "This Mac" }
+}
+
+public enum TunnelError: Error { case failed(String) }
+
+/// Reaches a remote Rex through `ssh -L <local unix socket>:<remote unix socket>`, the way Rex's
+/// own CLI does (same flags, user's ssh config and keys, BatchMode so it never prompts).
+/// No TCP port is opened locally; the socket lives in this app's private folder (mode 0700).
+/// Terminal bytes travel only inside that tunnel.
+public final class HostTunnels: @unchecked Sendable {
+    public static let shared = HostTunnels()
+    private let lock = NSLock()
+    private var processes: [String: Process] = [:]
+    private var sockets: [String: String] = [:]
+
+    private var directory: URL {
+        URL(fileURLWithPath: NSHomeDirectory()).appending(path: "Library/Application Support/rex-float/ssh")
+    }
+
+    /// Blocking: starts (or reuses) the tunnel, returns the local socket path.
+    private var setupLocks: [String: NSLock] = [:]
+
+    /// One tunnel per host even when the switcher, the activity list and a session ask at once.
+    public func socketPath(for destination: String) throws -> String {
+        lock.lock()
+        let setup = setupLocks[destination] ?? NSLock()
+        setupLocks[destination] = setup
+        lock.unlock()
+        setup.lock()
+        defer { setup.unlock() }
+        return try openTunnel(destination)
+    }
+
+    private func openTunnel(_ destination: String) throws -> String {
+        lock.lock()
+        if let p = processes[destination], p.isRunning, let s = sockets[destination],
+           FileManager.default.fileExists(atPath: s) { lock.unlock(); return s }
+        processes[destination]?.terminate()
+        lock.unlock()
+
+        // The remote socket path rarely changes: remember it and skip one ssh round trip next time.
+        let remote = try cachedRemoteSocket(destination) ?? {
+            let found = try remoteSocket(destination)
+            rememberRemoteSocket(found, for: destination)
+            return found
+        }()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        var hash: UInt64 = 5381
+        for b in destination.utf8 { hash = hash &* 33 &+ UInt64(b) }
+        let local = directory.appending(path: String(hash, radix: 16) + ".sock").path
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        process.arguments = ["-N", "-T", "-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindUnlink=yes",
+                             "-o", "StreamLocalBindMask=0177", "-o", "ServerAliveInterval=15",
+                             "-o", "ServerAliveCountMax=5", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+                             "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                             "-L", "\(local):\(remote)", "--", destination]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? FileManager.default.removeItem(atPath: local)
+        do { try process.run() } catch { throw TunnelError.failed("ssh could not start") }
+
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if !process.isRunning { throw TunnelError.failed("ssh exited (\(process.terminationStatus))") }
+            if FileManager.default.fileExists(atPath: local) {
+                lock.lock(); processes[destination] = process; sockets[destination] = local; lock.unlock()
+                return local
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        process.terminate()
+        throw TunnelError.failed("timed out")
+    }
+
+    private var remoteCacheURL: URL { directory.deletingLastPathComponent().appending(path: "remote-sockets.json") }
+
+    private func cachedRemoteSocket(_ destination: String) -> String? {
+        guard let data = FileManager.default.contents(atPath: remoteCacheURL.path),
+              let map = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        return map[destination]
+    }
+
+    private func rememberRemoteSocket(_ path: String?, for destination: String) {
+        var map = (FileManager.default.contents(atPath: remoteCacheURL.path)).flatMap {
+            try? JSONDecoder().decode([String: String].self, from: $0)
+        } ?? [:]
+        map[destination] = path
+        try? FileManager.default.createDirectory(at: remoteCacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(map) { try? data.write(to: remoteCacheURL, options: .atomic) }
+    }
+
+    private var failures: [String: Int] = [:]
+
+    /// A connection through the tunnel failed. One failure can be the remote server restarting; after
+    /// three in a row the tunnel and the remembered path are dropped and found again.
+    public func reportFailure(_ destination: String) {
+        lock.lock(); failures[destination, default: 0] += 1; let n = failures[destination]!; lock.unlock()
+        if n >= 3 { lock.lock(); failures[destination] = 0; lock.unlock(); invalidate(destination) }
+    }
+
+    public func reportSuccess(_ destination: String) {
+        lock.lock(); failures[destination] = 0; lock.unlock()
+    }
+
+    /// The remembered socket path did not answer: ask the host again next time.
+    public func invalidate(_ destination: String) {
+        rememberRemoteSocket(nil, for: destination)
+        lock.lock(); let p = processes.removeValue(forKey: destination); sockets[destination] = nil; lock.unlock()
+        p?.terminate()
+    }
+
+    private func remoteSocket(_ destination: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        // sh -c so that it works whatever the remote login shell is (fish, for one).
+        process.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", destination,
+                             "sh -c 'printf %s \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rex/server.sock\"'"]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { throw TunnelError.failed("ssh could not start") }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, let path = String(data: data, encoding: .utf8),
+              path.hasPrefix("/") else { throw TunnelError.failed("host unreachable") }
+        return path
+    }
+
+    public func closeAll() {
+        lock.lock(); let all = processes.values; processes = [:]; sockets = [:]; lock.unlock()
+        all.forEach { $0.terminate() }
+    }
+}
+
+/// One program that reported a status (OSC 7501), for the activity list (Rex.app's eye button).
+public struct ActivityItem: Equatable, Sendable {
+    public let sessionID: String
+    public let sessionLabel: String
+    public let host: RemoteHost?
+    public let blockID: String
+    public let state: Activity
+    /// What to call it: the terminal's title, else the record's title, else the program.
+    public let title: String
+    public let app: String?
+    public let updatedAt: Date?
+}
