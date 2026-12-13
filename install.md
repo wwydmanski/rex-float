@@ -12,8 +12,37 @@ command -v rex            # the Rex CLI must exist
 rex ls                    # the Rex server must answer (lists sessions)
 ```
 
-- If `rex` is missing or `rex ls` fails, tell the user to install Rex and start Rex.app first.
+- If `rex ls` fails but `/Applications/Rex.app` exists, start it (`open -a Rex`), wait a few seconds and retry.
+- If Rex is not installed (no `/Applications/Rex.app`), install it as in step 1a. Ask the user first: it is a
+  third-party app.
 - If the Mac is Intel, or macOS is older than 15, stop. Rex Float does not support it.
+
+## 1a. Install Rex (only if missing)
+
+Rex is made by Superlogical. Its official feed lists the latest DMG. Do not use `brew install rex`: that is an
+unrelated tool with the same name.
+
+```sh
+TMP=$(mktemp -d)
+DMG=$(curl -fsSL https://blob.superlogical.com/public/rex-app/stable/appcast.xml \
+  | grep -oE 'url="[^"]+\.dmg"' | head -1 | cut -d'"' -f2)
+curl -fL -o "$TMP/Rex.dmg" "$DMG"
+MNT=$(hdiutil attach -nobrowse -readonly "$TMP/Rex.dmg" | grep -o '/Volumes/.*' | head -1)
+cp -R "$MNT/Rex.app" /Applications/
+hdiutil detach "$MNT" -quiet
+open -a Rex
+```
+
+On first launch Rex.app installs its server and the `rex` CLI. The user may have to finish Rex's own onboarding
+window, so ask them to do that. Then check again:
+
+```sh
+REX="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+command -v rex || echo "not on PATH yet; use \"$REX\" or open a new shell"
+rex ls || "$REX" ls
+```
+
+Rex Float only needs the server to run, and Rex.app starts it. The CLI is only used for these checks.
 
 ## 2. Download and install the latest release
 
