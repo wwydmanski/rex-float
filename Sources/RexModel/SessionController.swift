@@ -503,6 +503,18 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         }
         act("session.focus_window", ["window_id": windowID])
     }
+    /// Reorders tabs: `windowID` goes just before `beforeWindowID`, or to the end.
+    public func moveTab(_ windowID: String, before beforeWindowID: String?) {
+        applyLocally { _, windows in
+            guard let from = windows.firstIndex(where: { $0["window_id"] as? String == windowID }) else { return }
+            let window = windows.remove(at: from)
+            let to = beforeWindowID.flatMap { id in windows.firstIndex(where: { $0["window_id"] as? String == id }) } ?? windows.count
+            windows.insert(window, at: to)
+        }
+        var args: JSON = ["window_id": windowID]
+        if let beforeWindowID { args["before_window_id"] = beforeWindowID }
+        act("session.move_window", args)
+    }
     public func focusNextTab() { act("session.focus_next_window", ["wrap": true]) }
     public func focusPreviousTab() { act("session.focus_previous_window", ["wrap": true]) }
     public func renameTab(_ windowID: String, to label: String) {

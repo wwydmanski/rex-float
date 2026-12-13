@@ -4,6 +4,8 @@ import RexModel
 public protocol TabBarDelegate: AnyObject {
     func tabBarSelect(_ windowID: String)
     func tabBarClose(_ windowID: String)
+    /// Drag and drop: put `windowID` just before `beforeWindowID` (nil: at the end).
+    func tabBarMove(_ windowID: String, before beforeWindowID: String?)
     func tabBarNewTab()
     func tabBarRename(_ windowID: String, to label: String)
     func tabBarOpenSwitcher()
@@ -36,8 +38,19 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     public override var mouseDownCanMoveWindow: Bool { false }
 
+    /// While a tab is dragged its index in `tabs` follows the pointer and its pill is drawn at `dragX`.
+    private var dragIndex: Int?
+    private var dragX: CGFloat = 0
+
     public func update(_ model: SessionViewModel) {
-        tabs = model.tabs
+        if let dragIndex, dragIndex < tabs.count {
+            // Keep the order being dragged; take the rest (titles, activity) from the model.
+            let byID = Dictionary(model.tabs.map { ($0.windowID, $0) }, uniquingKeysWith: { a, _ in a })
+            tabs = tabs.compactMap { byID[$0.windowID] }
+            if let dragged = self.tabs.firstIndex(where: { $0.windowID == draggedID }) { self.dragIndex = dragged } else { self.dragIndex = nil }
+        } else {
+            tabs = model.tabs
+        }
         sessionLabel = model.sessionLabel
         hostLabel = model.hostLabel ?? "This Mac"
         needsDisplay = true
@@ -64,8 +77,10 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     private func tabRect(at index: Int) -> NSRect? {
         guard index >= 0, index < tabs.count else { return nil }
         let width = tabWidth()
-        return NSRect(x: sessionRect.maxX + 16 + CGFloat(index) * (width + 6), y: 11, width: width, height: bounds.height - 22)
+        let x = index == dragIndex ? dragX : slotX(index)
+        return NSRect(x: x, y: 11, width: width, height: bounds.height - 22)
     }
+    private func slotX(_ index: Int) -> CGFloat { sessionRect.maxX + 16 + CGFloat(index) * (tabWidth() + 6) }
     private func lightRect(_ i: Int) -> NSRect { NSRect(x: 20 + CGFloat(i) * 20, y: bounds.midY - 6, width: 12, height: 12) }
     private func closeRect(in tab: NSRect) -> NSRect { NSRect(x: tab.maxX - 24, y: tab.minY + 5, width: 18, height: tab.height - 10) }
 
@@ -86,8 +101,15 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
             NSBezierPath(ovalIn: lightRect(i)).fill()
         }
 
-        for (index, tab) in tabs.enumerated() {
+        let drawOrder = tabs.indices.filter { $0 != dragIndex } + (dragIndex.map { [$0] } ?? [])
+        for index in drawOrder {
+            let tab = tabs[index]
             guard let rect = tabRect(at: index) else { continue }
+            if index == dragIndex {
+                // Opaque pill under the dragged tab so it reads as lifted above the others.
+                palette.background.blended(withFraction: 0.12, of: palette.foreground)?.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
+            }
             if tab.isActive {
                 palette.foreground.withAlphaComponent(0.10).setFill()
             } else if hovered == index {
@@ -250,6 +272,51 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
         if result.close { delegate?.tabBarClose(tab.windowID); return }
         if event.clickCount == 2 { beginEditing(index); return }
         if !tab.isActive { delegate?.tabBarSelect(tab.windowID) }
+        trackDrag(from: index, start: point)
+    }
+
+    private var draggedID: String?
+
+    /// dev: which tab is at a point (debug flags only).
+    public func debugTabIndex(at point: NSPoint) -> Int? { hit(point).index }
+
+    /// Drag a tab sideways to reorder; the others make room as it passes their middle.
+    private func trackDrag(from index: Int, start: NSPoint) {
+        guard let window, tabs.count > 1, let startRect = tabRect(at: index) else { return }
+        let grab = start.x - startRect.minX
+        let original = tabs.map(\.windowID)
+        var dragging = false
+        while let event = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let point = convert(event.locationInWindow, from: nil)
+            if event.type == .leftMouseUp { break }
+            if !dragging {
+                guard abs(point.x - start.x) > 4 else { continue }
+                dragging = true
+                dragIndex = index
+                draggedID = tabs[index].windowID
+                hovered = nil
+            }
+            guard var current = dragIndex else { break }
+            let minX = slotX(0), maxX = slotX(tabs.count - 1)
+            dragX = min(max(point.x - grab, minX), maxX)
+            let center = dragX + tabWidth() / 2
+            while current > 0, center <= slotX(current - 1) + tabWidth() / 2 {
+                tabs.swapAt(current, current - 1); current -= 1
+            }
+            while current < tabs.count - 1, center >= slotX(current + 1) + tabWidth() / 2 {
+                tabs.swapAt(current, current + 1); current += 1
+            }
+            dragIndex = current
+            needsDisplay = true
+        }
+        guard dragging, let final = dragIndex else { return }
+        dragIndex = nil
+        draggedID = nil
+        needsDisplay = true
+        let order = tabs.map(\.windowID)
+        guard order != original else { return }
+        let moved = order[final]
+        delegate?.tabBarMove(moved, before: final + 1 < order.count ? order[final + 1] : nil)
     }
 
     public override func otherMouseUp(with event: NSEvent) {

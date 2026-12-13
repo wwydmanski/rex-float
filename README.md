@@ -49,7 +49,7 @@ The app runs from the menu bar and has no Dock icon.
 - Session name (top left) or **⌘K**: session switcher. **⌘1–⌘9** opens a session, **⌘N** creates a new one, and
   "Add Remote Host…" adds a host.
 - **⌘-click** a link to open it. This works in programs that capture the mouse too.
-- Tabs: **⌘T** new, **⌘1–⌘9** go to tab, **⌘[** / **⌘]** previous / next. Double-click a tab to rename it.
+- Tabs: **⌘T** new, **⌘1–⌘9** go to tab, **⌘[** / **⌘]** previous / next. Double-click a tab to rename it, drag it to reorder.
 - Panes: **⌘D** split right, **⌘⇧D** split down, **⌘W** close, **⌘⇧↩** zoom, **⌘⌥ arrows** move focus. Drag a
   divider to resize.
 - The eye button opens Show Activity, which lists panes that are working, waiting for input, done or failed, across

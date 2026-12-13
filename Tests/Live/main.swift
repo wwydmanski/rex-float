@@ -118,7 +118,18 @@ check(wait { collector.currentModel().tabs.last?.title == "second" && collector.
 controller.focusTab(firstTab)
 check(wait { collector.currentModel().tabs[0].isActive }, "focus returns to the first tab")
 check(wait { collector.snapshot().opened == streamsBefore + 2 }, "stream switches back")
-controller.closeTab(collector.currentModel().tabs[1].windowID)
+// Drag and drop: "second" before the first tab; the server keeps the order (checked after another server change).
+let secondTab = collector.currentModel().tabs[1].windowID
+controller.moveTab(secondTab, before: firstTab)
+check(collector.currentModel().tabs.map(\.windowID) == [secondTab, firstTab], "moved tab shows first at once")
+controller.renameTab(firstTab, to: "first")
+check(wait { collector.currentModel().tabs.first(where: { $0.windowID == firstTab })?.customLabel == "first" }, "server view after the move")
+check(collector.currentModel().tabs.map(\.windowID) == [secondTab, firstTab], "server kept the new tab order")
+controller.moveTab(secondTab, before: nil)
+controller.renameTab(firstTab, to: "first again")
+check(wait { collector.currentModel().tabs.first(where: { $0.windowID == firstTab })?.customLabel == "first again" }, "server view after moving back")
+check(collector.currentModel().tabs.map(\.windowID) == [firstTab, secondTab], "moving to the end works")
+controller.closeTab(secondTab)
 check(wait { collector.currentModel().tabs.count == 1 }, "closing a tab removes it")
 // F13/F14: splits. Split right, drag the border, zoom, close one pane.
 let soloBlock = collector.focusedBlock!

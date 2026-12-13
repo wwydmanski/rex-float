@@ -253,6 +253,40 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 }
             }
         }
+        if args.contains("--tab-drag-test") {
+            // dev: drag the first tab past the second with synthesized mouse events; prints the order (tab indices only).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+                MainActor.assumeIsolated {
+                    if model.tabs.count < 2 { controller?.newTab(near: nil) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [self] in
+                MainActor.assumeIsolated {
+                    let ids = model.tabs.map(\.windowID)
+                    let bar = container.tabBar
+                    // first tab's middle: just right of the session box; find by scanning for a hit on tab 0
+                    var start = NSPoint.zero
+                    for x in stride(from: 0, to: bar.bounds.width, by: 4) {
+                        let p = NSPoint(x: x, y: bar.bounds.midY)
+                        if bar.debugTabIndex(at: p) == 0 { start = NSPoint(x: x + 60, y: p.y); break }
+                    }
+                    let wn = panel.windowNumber
+                    func ev(_ t: NSEvent.EventType, _ p: NSPoint) -> NSEvent {
+                        NSEvent.mouseEvent(with: t, location: MainActor.assumeIsolated { bar.convert(p, to: nil) }, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: wn, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                    }
+                    for dx in stride(from: 10, through: 400, by: 30) { panel.postEvent(ev(.leftMouseDragged, NSPoint(x: start.x + CGFloat(dx), y: start.y)), atStart: false) }
+                    panel.postEvent(ev(.leftMouseUp, NSPoint(x: start.x + 400, y: start.y)), atStart: false)
+                    print("drag: start", start, "tab", bar.debugTabIndex(at: start) ?? -9); fflush(stdout)
+                    bar.mouseDown(with: ev(.leftMouseDown, start))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in
+                        MainActor.assumeIsolated {
+                            print("drag: before", ids.map { $0.suffix(6) }, "after", model.tabs.map { $0.windowID.suffix(6) }); fflush(stdout)
+                        }
+                    }
+                }
+            }
+        }
         if args.contains("--move-test") {
             // dev: move and resize like a user would, hide, show: the panel must come back where it was left.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
@@ -692,6 +726,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
 
     func tabBarSelect(_ windowID: String) { controller?.focusTab(windowID); focusTerminal() }
     func tabBarClose(_ windowID: String) { controller?.closeTab(windowID) }
+    func tabBarMove(_ windowID: String, before: String?) { controller?.moveTab(windowID, before: before) }
     func tabBarNewTab() { controller?.newTab(near: focusedBlock); focusTerminal() }
     func tabBarRename(_ windowID: String, to label: String) { controller?.renameTab(windowID, to: label) }
     func tabBarOpenSwitcher() { openSwitcher() }
