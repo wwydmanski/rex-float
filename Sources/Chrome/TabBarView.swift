@@ -123,16 +123,7 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
             palette.foreground.withAlphaComponent(0.10).setFill()
             NSBezierPath(roundedRect: NSRect(x: textX - 2, y: rect.midY - 11, width: 26, height: 22), xRadius: 7, yRadius: 7).fill()
             let badge = NSRect(x: textX - 2, y: rect.midY - 11, width: 26, height: 22)
-            switch ProgramIcon.kind(for: tab.program) {
-            case .claude:
-                ProgramIcon.drawClaude(in: badge.insetBy(dx: 6, dy: 4))
-            case .symbol(let name):
-                if NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil {
-                    drawSymbol(name, in: badge, weight: .medium, size: 11)
-                } else {
-                    drawSymbol(ProgramIcon.terminal, in: badge, weight: .medium, size: 11)
-                }
-            }
+            ProgramIcon.draw(program: tab.program, in: badge.insetBy(dx: 6, dy: 4), tint: palette.foreground.withAlphaComponent(0.75))
             textX += 34
             if let color = indicatorColor(tab.activity) {
                 color.setFill()
