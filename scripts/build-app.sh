@@ -27,6 +27,8 @@ done
 APP="$BUILD/RexFloat.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS"
 cp "$STAGE/RexFloat" "$APP/Contents/MacOS/RexFloat"
+mkdir -p "$APP/Contents/Resources"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,8 +36,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.rexfloat</string>
 <key>CFBundleName</key><string>Rex Float</string>
 <key>CFBundleExecutable</key><string>RexFloat</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.3</string>
+<key>CFBundleShortVersionString</key><string>0.1.4</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

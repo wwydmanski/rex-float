@@ -87,6 +87,44 @@ enum StatusIcon {
         ring(front: true)
     }
 
+    /// The same drawing in color, for the app icon: white T-rex, red ring with white bands. `rect` is the glyph's box.
+    static func drawColored(in rect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        ctx.translateBy(x: rect.minX, y: rect.minY)
+        ctx.scaleBy(x: rect.width / 18, y: rect.height / 18)
+        draw()
+        let g = NSGraphicsContext.current!
+        g.saveGraphicsState()
+        g.compositingOperation = .sourceAtop
+        NSColor(calibratedRed: 0.90, green: 0.22, blue: 0.20, alpha: 1).set()
+        NSRect(x: -2, y: -2, width: 22, height: 22).fill()
+        // The T-rex white, except where the front of the ring covers it.
+        var rex = [dino()]
+        for (x, y, r) in [(6.0, 9.0, 1.15), (6.1, 11.2, 1.2), (6.8, 13.4, 1.2), (8.5, 15.1, 1.15)] as [(CGFloat, CGFloat, CGFloat)] {
+            rex.append(NSBezierPath(ovalIn: NSRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)))
+        }
+        let notFront = NSBezierPath(rect: NSRect(x: -2, y: -2, width: 22, height: 22))
+        notFront.append(band(180, 360, outer: NSSize(width: outer.width + 0.6, height: outer.height + 0.6),
+                             inner: NSSize(width: inner.width - 0.3, height: inner.height - 0.3)))
+        notFront.windingRule = .evenOdd
+        g.saveGraphicsState()
+        notFront.addClip()
+        NSColor.white.set()
+        rex.forEach { $0.fill() }
+        g.restoreGraphicsState()
+        // White bands of the ring in the windows.
+        g.compositingOperation = .destinationOver
+        let o = NSSize(width: outer.width - 0.75, height: outer.height - 0.75)
+        let i = NSSize(width: inner.width + 0.75, height: inner.height + 0.75)
+        NSColor(white: 0.97, alpha: 1).set()
+        for c: CGFloat in [35, 145, 215, 325] { band(c - 16, c + 16, outer: o, inner: i).fill() }
+        g.restoreGraphicsState()
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+
     private static func knockOut(_ body: () -> Void) {
         let ctx = NSGraphicsContext.current!
         ctx.saveGraphicsState()
