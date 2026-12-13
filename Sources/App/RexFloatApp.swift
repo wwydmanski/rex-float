@@ -345,7 +345,8 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
 
     private func buildMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.title = "Rex Float"
+        item.button?.image = StatusIcon.image()
+        item.button?.toolTip = "Rex Float"
         let menu = NSMenu()
         menu.addItem(statusLine)
         if let warning { menu.addItem(withTitle: warning, action: nil, keyEquivalent: "") }
