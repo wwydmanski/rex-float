@@ -26,6 +26,9 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     private var hovered: Int?
     private var hoveredClose = false
     private var overLights = false
+    /// ⌘ is held: each tab shows its ⌘1…⌘9 shortcut (⌘9 is the last tab).
+    private var showNumbers = false { didSet { if showNumbers != oldValue { needsDisplay = true } } }
+    private var flagsMonitor: Any?
     /// The activity popover is open: the eye button stays lit.
     public var activityOpen = false { didSet { needsDisplay = true } }
     /// Something needs the user (a blocked or failed program) somewhere: a dot on the eye.
@@ -62,7 +65,7 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     /// Left: session name over the host it runs on, like Rex.app (no pill until hovered).
     private var sessionRect: NSRect {
         let text = max(textWidth(sessionLabel, size: 13), textWidth(hostLabel, size: 10))
-        let width = min(max(text + 56, 120), 240)
+        let width = min(max(text + 72, 136), 256)
         return NSRect(x: lightsWidth, y: 8, width: width, height: bounds.height - 16)
     }
     private var plusRect: NSRect { NSRect(x: bounds.maxX - 44, y: 12, width: 32, height: bounds.height - 24) }
@@ -70,7 +73,7 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     /// Where the activity popover hangs from (in this view's coordinates).
     public var activityAnchor: NSRect { eyeRect }
     private func tabWidth() -> CGFloat {
-        let available = eyeRect.minX - sessionRect.maxX - 24
+        let available = eyeRect.minX - sessionRect.maxX - 33
         guard !tabs.isEmpty else { return 180 }
         return max(110, min(260, available / CGFloat(tabs.count) - 6))
     }
@@ -80,9 +83,30 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
         let x = index == dragIndex ? dragX : slotX(index)
         return NSRect(x: x, y: 11, width: width, height: bounds.height - 22)
     }
-    private func slotX(_ index: Int) -> CGFloat { sessionRect.maxX + 16 + CGFloat(index) * (tabWidth() + 6) }
+    /// Tabs start after a divider, so the session selector does not read as the first tab.
+    private func slotX(_ index: Int) -> CGFloat { sessionRect.maxX + 25 + CGFloat(index) * (tabWidth() + 6) }
     private func lightRect(_ i: Int) -> NSRect { NSRect(x: 20 + CGFloat(i) * 20, y: bounds.midY - 6, width: 12, height: 12) }
     private func closeRect(in tab: NSRect) -> NSRect { NSRect(x: tab.maxX - 24, y: tab.minY + 5, width: 18, height: tab.height - 10) }
+
+    /// The ⌘-digit that focuses tab `index`, while ⌘ is held: ⌘1…⌘8, and ⌘9 for the last tab.
+    private func shortcutNumber(_ index: Int) -> Int? {
+        let forced = ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_SHOW_NUMBERS"] == "1"  // dev: screenshots
+        guard forced || (showNumbers && NSEvent.modifierFlags.contains(.command)) else { return nil }
+        if index == tabs.count - 1 && tabs.count > 8 { return 9 }
+        return index < 8 ? index + 1 : nil
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor); self.flagsMonitor = nil }
+        guard window != nil else { return }
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            guard let self else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            showNumbers = flags.contains(.command) && event.window === window
+            return event
+        }
+    }
 
     private func textWidth(_ text: String, size: CGFloat) -> CGFloat {
         (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .medium)]).width
@@ -129,8 +153,20 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
                 color.setFill()
                 NSBezierPath(ovalIn: NSRect(x: rect.maxX - 38, y: rect.midY - 4, width: 8, height: 8)).fill()
             }
-            let showClose = hovered == index
-            let textRight = rect.maxX - (showClose ? 28 : 10) - (tab.activity == .idle ? 0 : 14)
+            let number = shortcutNumber(index)
+            let showClose = hovered == index && number == nil
+            var textRight = rect.maxX - (showClose ? 28 : 10) - (tab.activity == .idle ? 0 : 14)
+            if let number {
+                let label = "⌘\(number)" as NSString
+                let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                                                            .foregroundColor: palette.foreground.withAlphaComponent(0.85)]
+                let size = label.size(withAttributes: attrs)
+                let pill = NSRect(x: rect.maxX - size.width - 18, y: rect.midY - 9, width: size.width + 10, height: 18)
+                palette.foreground.withAlphaComponent(0.14).setFill()
+                NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
+                label.draw(at: NSPoint(x: pill.minX + 5, y: pill.midY - size.height / 2), withAttributes: attrs)
+                textRight = min(textRight, pill.minX - 6)
+            }
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
             let attributes: [NSAttributedString.Key: Any] = [
@@ -168,16 +204,23 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
         }
 
         let session = sessionRect
-        if hovered == -1 {
-            palette.foreground.withAlphaComponent(0.08).setFill()
-            NSBezierPath(roundedRect: session, xRadius: 14, yRadius: 14).fill()
-        }
+        // A selector, not a tab: always outlined, with ⌃⌄ like a pop-up button, then a divider.
+        let chip = NSBezierPath(roundedRect: session.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
+        palette.foreground.withAlphaComponent(hovered == -1 ? 0.08 : 0.03).setFill()
+        chip.fill()
+        palette.foreground.withAlphaComponent(0.14).setStroke()
+        chip.lineWidth = 1
+        chip.stroke()
+        drawSymbol("chevron.up.chevron.down", in: NSRect(x: session.maxX - 24, y: session.midY - 8, width: 16, height: 16),
+                   weight: .semibold, size: 9)
+        palette.hairline.setFill()
+        NSRect(x: session.maxX + 12, y: session.minY + 6, width: 1, height: session.height - 12).fill()
         drawSymbol(hostLabel == "This Mac" ? "laptopcomputer" : "globe",
                    in: NSRect(x: session.minX + 8, y: session.midY - 12, width: 26, height: 24), weight: .regular, size: 17)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         let textX = session.minX + 40
-        let textW = session.width - 48
+        let textW = session.width - 68
         (sessionLabel as NSString).draw(
             in: NSRect(x: textX, y: session.midY - 15, width: textW, height: 16),
             withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),

@@ -44,6 +44,7 @@ open .build/RexFloat.app
 The app runs from the menu bar and has no Dock icon.
 
 - **⌘⇧E** shows or hides the panel; change it in **Settings** (**⌘,** in the panel, or Settings… in the menu bar menu). **⌘⇧P** pins it: with `hideOnFocusLoss` on, a pinned panel stays open when you click elsewhere.
+- Hold **⌘** to see each tab's shortcut (⌘1…⌘8, ⌘9 the last tab). The outlined name on the left is the session selector (⌘K), not a tab.
 - **⌘F** finds text in the focused pane, scrollback included (the selection seeds the field). Return or **⌘G** goes to the next match, ⇧Return or **⌘⇧G** to the previous one, Esc closes. ⌃F stays with the terminal (forward a character, page down in less and vim).
 - **Remote hosts** are managed in **Settings** (⌘,): drag rows (or use the arrows) to reorder, double-click a name or address to change it, **+** adds one (installing Rex there if you agree), **−** takes one off the list (nothing on the host changes). In the switcher, drag a host's header to reorder. The order is Rex Float's own (in `state.json`); names, addresses and removals go to Rex's host list, so Rex.app sees them too.
 - To move the panel, drag the empty part of the tab bar. To resize it, drag its edges. Its position is
