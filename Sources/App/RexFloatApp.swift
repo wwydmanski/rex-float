@@ -336,6 +336,11 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 }
             }
         }
+        if let text = DebugDriver.value(after: "--add-host-test") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                MainActor.assumeIsolated { openSwitcher(); container.switcher.debugAddHost(text) }
+            }
+        }
         if args.contains("--bench-tabs") {
             // dev: switch between the first two tabs a few times; time until the shown panes have content.
             Task { @MainActor in
@@ -372,7 +377,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             }
         }
         if let path = DebugDriver.value(after: "--screenshot") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + (args.contains("--switcher") || args.contains("--activity") ? 9.0 : (args.contains("--split") ? 6.0 : 4.0))) { [self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (args.contains("--switcher") || args.contains("--activity") || args.contains("--add-host-test") ? 9.0 : (args.contains("--split") ? 6.0 : 4.0))) { [self] in
                 MainActor.assumeIsolated {
                     let ok = DebugDriver.screenshot(of: panel, to: path)
                     print(ok ? "screenshot saved" : "screenshot failed")
@@ -874,13 +879,30 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         }
     }
 
-    func switcherAddHost(destination: String) {
-        focusTerminal()
-        Task { @MainActor in
-            let ok = await controller?.addHost(destination: destination) ?? false
-            stateNotice = ok ? nil : "Could not add host"
-            refreshNotice()
-            if !ok { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in stateNotice = nil; refreshNotice() } }
+    func switcherAddHost(destination: String, update: @escaping @Sendable (AddHostStep) -> Void) {
+        guard let (endpoint, label) = HostSetup.normalize(destination) else {
+            update(.failed("Type user@host, host, or ssh://user@host:port.")); return
+        }
+        update(.checking("Connecting to \(endpoint.replacingOccurrences(of: "ssh://", with: ""))…"))
+        let controller = self.controller
+        Task.detached {
+            switch HostSetup.check(endpoint) {
+            case .failed(let reason): update(.failed(reason))
+            case .missing: update(.needsInstall(endpoint))
+            case .present:
+                let ok = await controller?.addHost(destination: endpoint) ?? false
+                update(ok ? .done(label) : .failed("Rex did not accept the host \(label) (is the label taken?)."))
+            }
+        }
+    }
+
+    func switcherInstallHost(endpoint: String, update: @escaping @Sendable (AddHostStep) -> Void) {
+        guard let (_, label) = HostSetup.normalize(endpoint) else { return }
+        update(.installing("Installing Rex on \(label)… this can take a minute or two."))
+        let rexApp = config.rexApp
+        Task.detached {
+            if let error = HostSetup.install(endpoint, label: label, rexAppPath: rexApp) { update(.failed(error)) }
+            else { update(.done(label)) }
         }
     }
 

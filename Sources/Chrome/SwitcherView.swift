@@ -4,8 +4,10 @@ import RexModel
 public protocol SwitcherDelegate: AnyObject {
     func switcherChoose(_ session: SessionSummary)
     func switcherCreate(label: String?, host: RemoteHost?)
-    /// `ssh://user@host` typed in "Add Remote Host…".
-    func switcherAddHost(destination: String)
+    /// `user@host` typed in "Add Remote Host…": check it and add it, reporting each step.
+    func switcherAddHost(destination: String, update: @escaping @Sendable (AddHostStep) -> Void)
+    /// The user chose to install Rex on a host that does not have it.
+    func switcherInstallHost(endpoint: String, update: @escaping @Sendable (AddHostStep) -> Void)
     func switcherDismiss()
     /// Calls `onGroup` for This Mac first, then for each remote host as it answers.
     func switcherLoad(onGroup: @escaping @Sendable (HostGroup) -> Void)
@@ -27,6 +29,7 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
     private var rows: [Row] = []
     private var selected = 0
     private var addingHost = false
+    private var hostStep: AddHostStep?
     private var userMoved = false
 
     enum Row {
@@ -39,11 +42,19 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
         case hint(String)
         /// A host that could not be reached: the reason, and choosing it tries again.
         case retry(String)
+        /// Install Rex on this endpoint (shown when ssh works but Rex is missing there).
+        case installHost(String)
         var selectable: Bool {
-            switch self { case .session, .create, .newSession, .addHost, .retry: return true; default: return false }
+            switch self { case .session, .create, .newSession, .addHost, .retry, .installHost: return true; default: return false }
         }
         var height: CGFloat {
-            switch self { case .separator: return 9; case .header: return 30; case .hint: return 24; default: return 31 }
+            switch self {
+            case .separator: return 9
+            case .header: return 30
+            // Long messages (ssh's reasons) wrap: roughly 48 characters per line at this width.
+            case .hint(let text): return 24 + CGFloat(min((text.count - 1) / 48, 3)) * 16
+            default: return 31
+            }
         }
     }
 
@@ -105,6 +116,7 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
 
     public func present() {
         addingHost = false
+        hostStep = nil
         field.placeholderString = "Filter or create…"
         field.stringValue = ""
         selected = -1
@@ -144,8 +156,17 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
     private func rebuild() {
         needsDisplay = true
         if addingHost {
-            rows = [.hint("Type an address such as ssh://user@host, then press Return.")]
-            selected = -1
+            switch hostStep {
+            case nil: rows = [.hint("Type user@host (or ssh://user@host:port), then Return."),
+                              .hint("Rex is installed there if it is missing.")]
+            case .checking(let text), .installing(let text): rows = [.hint(text)]
+            case .needsInstall(let endpoint):
+                rows = [.hint("Rex is not installed there yet."), .installHost(endpoint),
+                        .hint("For this user, no sudo; starts at boot. Linux only.")]
+            case .failed(let reason): rows = [.hint(reason), .hint("Fix it, then press Return to try again.")]
+            case .done: rows = []
+            }
+            selected = rows.firstIndex(where: \.selectable) ?? -1
             listView.needsDisplay = true
             superview?.needsLayout = true
             return
@@ -204,8 +225,11 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
         case #selector(NSResponder.moveUp(_:)): move(-1); return true
         case #selector(NSResponder.insertNewline(_:)):
             if addingHost {
+                if rows.indices.contains(selected), case .installHost = rows[selected] { choose(selected); return true }
+                if case .checking = hostStep { return true }
+                if case .installing = hostStep { return true }
                 let text = field.stringValue.trimmingCharacters(in: .whitespaces)
-                if !text.isEmpty { isHidden = true; delegate?.switcherAddHost(destination: text) }
+                if !text.isEmpty { delegate?.switcherAddHost(destination: text, update: hostUpdate()) }
             } else { choose(selected) }
             return true
         case #selector(NSResponder.cancelOperation(_:)):
@@ -223,8 +247,37 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
         return false
     }
 
+    /// Delivers add-host steps on the main thread; done goes back to the list, where the host now is.
+    private func hostUpdate() -> @Sendable (AddHostStep) -> Void {
+        { [weak self] step in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.addingHost else { return }
+                    self.hostStep = step
+                    if case .done = step {
+                        self.addingHost = false
+                        self.hostStep = nil
+                        self.field.stringValue = ""
+                        self.field.placeholderString = "Filter or create…"
+                        self.reload()
+                    } else {
+                        self.rebuild()
+                    }
+                }
+            }
+        }
+    }
+
+    /// dev: type `text` into Add Remote Host and press Return.
+    public func debugAddHost(_ text: String) {
+        beginAddHost()
+        field.stringValue = text
+        _ = control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+    }
+
     fileprivate func beginAddHost() {
         addingHost = true
+        hostStep = nil
         field.stringValue = ""
         field.placeholderString = "ssh://user@host"
         rebuild()
@@ -239,6 +292,7 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
         case .newSession: isHidden = true; delegate?.switcherCreate(label: nil, host: nil)
         case .addHost: beginAddHost()
         case .retry: reload()
+        case .installHost(let endpoint): delegate?.switcherInstallHost(endpoint: endpoint, update: hostUpdate())
         case .header(let group):
             guard group.error == nil else { return }
             isHidden = true; delegate?.switcherCreate(label: nil, host: group.host)
@@ -302,6 +356,10 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
                     SwitcherView.symbol("arrow.clockwise", at: NSRect(x: 6, y: r.midY - 10, width: 22, height: 20), size: 12, color: main, weight: .semibold)
                     text("Retry", x: 36, size: 14, weight: .medium, color: main, width: 50)
                     text(reason, x: 92, size: 12, weight: .regular, color: dim)
+                case .installHost(let endpoint):
+                    SwitcherView.symbol("arrow.down.circle", at: NSRect(x: 6, y: r.midY - 10, width: 22, height: 20), size: 13, color: main)
+                    text("Install Rex on \(endpoint.replacingOccurrences(of: "ssh://", with: ""))", x: 36, size: 14, weight: .medium, color: main)
+                    trailing("↩")
                 case .newSession:
                     SwitcherView.symbol("plus.rectangle.on.rectangle", at: NSRect(x: 6, y: r.midY - 10, width: 22, height: 20), size: 13, color: main)
                     text("New Session", x: 36, size: 14, weight: .medium, color: main)
@@ -311,7 +369,9 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
                     SwitcherView.symbol("plus.circle.fill", at: NSRect(x: 19, y: r.midY + 1, width: 10, height: 10), size: 8, color: main)
                     text("Add Remote Host…", x: 36, size: 14, weight: .medium, color: main)
                 case .hint(let hint):
-                    text(hint, x: 14, size: 12, weight: .regular, color: dim)
+                    let style = NSMutableParagraphStyle(); style.lineBreakMode = .byWordWrapping
+                    (hint as NSString).draw(in: r.insetBy(dx: 14, dy: 4),
+                                            withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: dim, .paragraphStyle: style])
                 }
             }
         }

@@ -176,10 +176,25 @@ check(fileLink("file:///var/log/syslog") == "/var/log/syslog|-", "file URL")
 check(fileLink("https://example.com/a.txt") == "url", "web URL is not a file")
 check(fileLink("mailto:someone@example.com") == "url", "mailto is not a file")
 
+// Add Remote Host: what the user types becomes an ssh endpoint and a label.
+check(HostSetup.normalize("ubuntu@devbox").map { "\($0.endpoint)|\($0.label)" } == "ssh://ubuntu@devbox|devbox", "user@host is an endpoint")
+check(HostSetup.normalize("devbox:2222").map { "\($0.endpoint)|\($0.label)" } == "ssh://devbox:2222|devbox", "host:port is an endpoint")
+check(HostSetup.normalize("ssh://a@b.example.com").map(\.label) == "b.example.com", "ssh URL keeps its host as label")
+check(HostSetup.normalize("rm -rf /") == nil && HostSetup.normalize("") == nil && HostSetup.normalize("http://x") == nil, "junk is refused")
+
 // Remote checks run only with REXFLOAT_TEST_HOST=<Rex host label> (a host from `rex hosts`).
 let testHost = ProcessInfo.processInfo.environment["REXFLOAT_TEST_HOST"]
 if let testHost {
     check(gs.contains { $0.host?.label == testHost && $0.error == nil }, "remote host \(testHost) lists sessions through its tunnel")
+}
+
+if let testHost, let destination = gs.first(where: { $0.host?.label == testHost })?.host?.destination {
+    check(HostSetup.check(destination) == .present, "add host: Rex found on the test host")
+    if case .failed(let reason) = HostSetup.check("ssh://rexfloat-nobody@" + testHost) {
+        check(reason.contains("Login refused") || reason.contains("ssh"), "add host: a refused login is explained")
+    } else { check(false, "add host: a refused login is explained") }
+    if case .failed = HostSetup.check("ssh://no-such-host.invalid") { check(true, "add host: unknown host fails") }
+    else { check(false, "add host: unknown host fails") }
 }
 
 // Remote: a disposable session on the test host; local sessions must stay listed while it is shown.
