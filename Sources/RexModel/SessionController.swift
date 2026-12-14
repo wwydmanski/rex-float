@@ -490,6 +490,18 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         _ = try? await c.request("session.destroy", ["session_id": sid])
     }
 
+    /// Brings back what this client closed last (a pane or a tab), if Rex still holds it (about a minute).
+    public func undoClose() {
+        currentControl()?.call("client.undo_close", [:])
+    }
+
+    /// The Rex version of the connected server and the API revision it agreed to, nil when not connected.
+    public func serverVersion() async -> (rex: String, apiRevision: Int)? {
+        guard let c = currentControl(), let reply = try? await c.request("server.version", [:]),
+              let version = reply["rex_version"] as? String else { return nil }
+        return (version, c.welcome?.apiRevision ?? 0)
+    }
+
     public func newTab(near blockID: String? = nil) {
         act("session.new_window", ["layout": shellLayout(near: blockID), "focus": true])
     }

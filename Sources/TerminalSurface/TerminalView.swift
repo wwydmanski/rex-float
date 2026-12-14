@@ -70,6 +70,7 @@ public final class TerminalView: NSView, NSTextInputClient {
         options.io_write_userdata = Unmanaged.passUnretained(self).toOpaque()
         guard let surface = ghostty_surface_new(app, &options) else { return false }
         self.surface = surface
+        GhosttyRuntime.shared.register(self)
         ghostty_surface_set_host_sized(surface, true)
         ghostty_surface_set_reflow_preview(surface, true)
         ghostty_surface_set_occlusion(surface, false)
@@ -77,6 +78,13 @@ public final class TerminalView: NSView, NSTextInputClient {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    @MainActor
+    func apply(config: ghostty_config_t, dark: Bool) {
+        guard let surface else { return }
+        ghostty_surface_update_config(surface, config)
+        ghostty_surface_set_color_scheme(surface, dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
+    }
 
     // The surface lives as long as the process; freeing it would have to be ordered against the
     // stream thread (see ghostty_io_write_cb notes), which is not worth it for a long-lived panel.

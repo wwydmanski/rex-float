@@ -8,6 +8,8 @@ public final class GhosttyRuntime {
     public private(set) var app: ghostty_app_t?
     private var config: ghostty_config_t?
     public private(set) var configDiagnostics: [String] = []
+    /// Every view that has a surface, to hand them a new config (weak: views come and go with panes).
+    private let views = NSHashTable<TerminalView>.weakObjects()
 
     private init() {}
 
@@ -55,6 +57,23 @@ public final class GhosttyRuntime {
         guard let app = ghostty_app_new(&runtime, config) else { return false }
         self.app = app
         return true
+    }
+
+    func register(_ view: TerminalView) { views.add(view) }
+
+    /// Applies new configuration text (another theme, after the system appearance changed) to the app and every
+    /// terminal, without restarting. Colors cross-fade; scrollback and programs are untouched.
+    public func update(configText: String, dark: Bool) {
+        guard let app, let next = ghostty_config_new() else { return }
+        configText.withCString { text in
+            ghostty_config_load_string(next, text, UInt(strlen(text)), "rexfloat")
+        }
+        ghostty_config_finalize(next)
+        ghostty_app_update_config(app, next)
+        ghostty_app_set_color_scheme(app, dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
+        for view in views.allObjects { view.apply(config: next, dark: dark) }
+        ghostty_config_free(config)
+        config = next
     }
 
     func tick() {

@@ -57,7 +57,7 @@ The app runs from the menu bar and has no Dock icon.
 - Session name (top left) or **⌘K**: session switcher. **⌘1–⌘9** opens a session, **⌘N** creates a new one, and
   "Add Remote Host…" takes `user@host`: it checks the ssh login and, if Rex is missing there, offers to install it (`rex server install`: Linux with systemd, no sudo, starts at boot). ssh must work without prompts (key in ssh-agent, host key already trusted).
 - **⌘-click** a link to open it. This works in programs that capture the mouse too. In a remote session, ⌘-clicking a file path (`/x`, `./x`, `~/x`, `dir/x`, with an optional `:line`) opens the file in `less` in a new pane on the right; `q` closes it.
-- Tabs: **⌘T** new, **⌘1–⌘9** go to tab, **⌘[** / **⌘]** previous / next. Double-click a tab to rename it, drag it to reorder. Closing the last tab of a session closes the session. The tab icon follows the program in the focused pane, using the program glyphs of the installed Rex.app.
+- Tabs: **⌘T** new, **⌘1–⌘9** go to tab, **⌘[** / **⌘]** previous / next. Double-click a tab to rename it, drag it to reorder. **⌘⇧T** brings back the pane or tab you closed last (within about a minute). Closing the last tab of a session closes the session, and that can't be undone. The tab icon follows the program in the focused pane, using the program glyphs of the installed Rex.app.
 - Panes: **⌘D** split right, **⌘⇧D** split down, **⌘W** close, **⌘⇧↩** zoom, **⌘⌥ arrows** move focus. Drag a
   divider to resize.
 - The eye button opens Show Activity, which lists panes that are working, waiting for input, done or failed, across
@@ -86,13 +86,15 @@ the background so that switching to them is instant.
 ## Limitations
 
 - Supports only Apple Silicon. The app is ad-hoc signed and not notarized.
-- Depends on Rex's internal API and snapshot format, so a new Rex version may break it.
+- Depends on Rex's internal API and snapshot format, so a new Rex version may break it. When a server runs a Rex
+  version other than the one Rex Float was tested with (1.0.1), the menu bar menu says so, and the panel shows a
+  notice once per version.
 - Not implemented yet:
   - floating panes (they are shown but can't be moved);
   - the keymap button and Rex's custom key bindings;
-  - undo close (⌘⇧T);
   - tab bar position settings.
-- It reads theme and font from Rex.app's settings. Changing the system appearance requires restarting the app.
+- It reads theme and font from Rex.app's settings, and follows the system's light and dark appearance (Rex's light
+  and dark themes) without a restart. Changing the theme or font in Rex.app still needs one.
 - Only one Rex Float client can own a pane at a time, just like a second Rex window.
 - To keep switching instant, it connects in the background to the first few sessions in the switcher. For remote
   hosts, this means it opens ssh connections to them at startup.

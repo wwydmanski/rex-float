@@ -21,7 +21,12 @@ public struct ChromePalette {
 
     /// Mixes foreground into background: a subtle surface for the bar and its hover states.
     /// Darker strip behind the tabs; the terminal card sits on top of it.
-    public var chrome: NSColor { background.blended(withFraction: 0.5, of: .black) ?? background }
+    /// The bar and frame: the terminal's background, darker. Half way to black reads well on a dark theme, but turns
+    /// a light one muddy grey, so light backgrounds only get a shade darker.
+    public var chrome: NSColor {
+        let light = (background.usingColorSpace(.sRGB)?.brightnessComponent ?? 0) > 0.6
+        return background.blended(withFraction: light ? 0.07 : 0.5, of: .black) ?? background
+    }
     public var hairline: NSColor { foreground.withAlphaComponent(0.13) }
 
     public func surface(_ amount: CGFloat) -> NSColor { background.blended(withFraction: amount, of: foreground) ?? background }

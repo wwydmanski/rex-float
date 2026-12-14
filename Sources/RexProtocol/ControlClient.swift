@@ -18,6 +18,8 @@ public struct ControlWelcome: Sendable {
 
 /// The API revision this client was written against (`.build/rex-api.json`, Rex 1.0.1).
 public let supportedAPIRevision = 31
+/// The Rex release Rex Float was last tested with; another one gets a gentle warning, not a refusal.
+public let testedRexVersion = "1.0.1"
 
 public let defaultSocketPath: String =
     (FileManager.default.homeDirectoryForCurrentUser.path as NSString)

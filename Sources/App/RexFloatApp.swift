@@ -142,8 +142,16 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
     private var statusLine = NSMenuItem(title: "Connecting…", action: nil, keyEquivalent: "")
     private var pinItem: NSMenuItem?
     private var updateItem: NSMenuItem?
+    private let rexVersionItem: NSMenuItem = {
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        item.isHidden = true
+        return item
+    }()
     private var config = Config()
     private var warning: String?
+    private var appearanceOverrides = AppearanceOverrides()
+    private var appearanceIsDark = true
+    private var appearanceObserver: NSKeyValueObservation?
 
     static func main() {
         let application = NSApplication.shared
@@ -159,6 +167,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         warning = loaded.warning
 
         var overrides = AppearanceOverrides()
+        defer { appearanceOverrides = overrides }
         overrides.fontFamily = config.fontFamily
         overrides.fontSize = config.fontSize
         overrides.paddingX = config.paddingX
@@ -205,12 +214,29 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         Updates.shared.onChange = { [weak self] in self?.updatesChanged() }
         Updates.shared.start()
         registerHotKey()
-        DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.statusLine.title = "Appearance changed: restart to apply" } }
+        appearanceIsDark = Self.isDark
+        appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.appearanceChanged() } }
+        }
 
         panel.prewarm()
         runDebugFlags()
+    }
+
+    private static var isDark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+
+    /// Light/dark switched (by hand or on schedule): Rex's light or dark theme for the terminals and the chrome.
+    private func appearanceChanged(force: Bool = false) {
+        let dark = Self.isDark
+        guard force || dark != appearanceIsDark else { return }
+        appearanceIsDark = dark
+        GhosttyRuntime.shared.update(configText: RexAppearance.configText(dark: dark, overrides: appearanceOverrides), dark: dark)
+        let palette = Self.palette(from: RexAppearance.themeSource(dark: dark, overrides: appearanceOverrides))
+        container.palette = palette
+        container.tabBar.palette = palette
+        container.switcher.palette = palette
+        container.activity.palette = palette
+        for slot in slots + closingSlots where slot.panes !== container.panes { slot.panes.palette = palette }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -386,6 +412,36 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 NSApp.terminate(nil)
             }
         }
+        if args.contains("--undo-test") {
+            // dev, disposable session only: ⌘⇧W closes the active tab, ⌘⇧T brings it back; prints tab labels only.
+            func key(_ c: String, _ code: Int) -> NSEvent {
+                NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+                                 windowNumber: panel.windowNumber, context: nil, characters: c.uppercased(),
+                                 charactersIgnoringModifiers: c, isARepeat: false, keyCode: UInt16(code))!
+            }
+            let tabs = { [self] in model.tabs.map { ($0.isActive ? "*" : "") + $0.title }.joined(separator: ",") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+                MainActor.assumeIsolated {
+                    print("undo-test: before", tabs())
+                    print("undo-test: ⌘⇧W handled", panel.performKeyEquivalent(with: key("w", kVK_ANSI_W)))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [self] in
+                MainActor.assumeIsolated {
+                    print("undo-test: closed", tabs())
+                    print("undo-test: ⌘⇧T handled", panel.performKeyEquivalent(with: key("t", kVK_ANSI_T)))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 7) { [self] in
+                MainActor.assumeIsolated { print("undo-test: after", tabs()); fflush(stdout) }
+            }
+        }
+        if let mode = DebugDriver.value(after: "--appearance-test") {
+            // dev: switch this process (not the system) to light or dark after a moment, as a system change would.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                MainActor.assumeIsolated { NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua) }
+            }
+        }
         if let needle = DebugDriver.value(after: "--search-test") {
             // dev: ⌘F as a real key press, type the needle, Return to the next match; prints only the counter.
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
@@ -451,7 +507,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             container.tabBar.updateTitle = "Update to \(version)"
         }
         if let path = DebugDriver.value(after: "--screenshot") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + (args.contains("--switcher") || args.contains("--activity") || args.contains("--add-host-test") ? 9.0 : (args.contains("--split") || args.contains("--search-test") ? 6.0 : 4.0))) { [self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (args.contains("--switcher") || args.contains("--activity") || args.contains("--add-host-test") ? 9.0 : (args.contains("--split") || args.contains("--search-test") || args.contains("--appearance-test") ? 6.0 : 4.0))) { [self] in
                 MainActor.assumeIsolated {
                     let ok = DebugDriver.screenshot(of: panel, to: path)
                     print(ok ? "screenshot saved" : "screenshot failed")
@@ -513,6 +569,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         item.button?.toolTip = "Rex Float"
         let menu = NSMenu()
         menu.addItem(statusLine)
+        menu.addItem(rexVersionItem)
         if let warning { menu.addItem(withTitle: warning, action: nil, keyEquivalent: "") }
         menu.addItem(.separator())
         let toggle = NSMenuItem(title: "Toggle Panel", action: #selector(togglePanel), keyEquivalent: "")
@@ -722,6 +779,49 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             preload()
         }
         if slot === activeSlot { show(state) }
+        if case .connected = state { checkRexVersion(slot) }
+    }
+
+    /// Servers whose Rex version was looked at this run (host id, "" for this Mac).
+    private var versionChecked: Set<String> = []
+
+    /// Rex Float uses Rex's internal API: a Rex it was not tested with gets a note in the menu, and once per
+    /// version a notice in the panel, instead of failing in odd ways later.
+    private func checkRexVersion(_ slot: SessionSlot) {
+        let key = slot.host?.id ?? ""
+        guard versionChecked.insert(key).inserted else { return }
+        Task {
+            guard let info = await slot.controller.serverVersion() else { versionChecked.remove(key); return }
+            let rex = info.rex.split(separator: "-").first.map(String.init) ?? info.rex
+            let place = slot.host.map { " on \($0.label)" } ?? ""
+            let message: String
+            let tested = ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_TESTED_REX"] ?? testedRexVersion  // dev: the notice
+            if info.apiRevision < supportedAPIRevision || Updates.isNewer(tested, than: rex) {
+                message = "Rex \(info.rex)\(place) is older than Rex Float needs (\(tested)): update Rex."
+            } else if Updates.isNewer(rex, than: tested) {
+                message = "Rex \(info.rex)\(place) is newer than Rex Float was tested with (\(tested)). If something misbehaves, check for a Rex Float update."
+            } else { return }
+            rexVersionItem.title = message
+            let short = message.components(separatedBy: ". ").first.map { $0.hasSuffix(".") ? $0 : $0 + "." } ?? message
+            rexVersionItem.isHidden = false
+            let seen = "\(key)@\(info.rex)"
+            var stored = State.load().rexVersionsSeen ?? []
+            guard !stored.contains(seen) else { return }
+            stored.append(seen)
+            State.save(rexVersionsSeen: stored)
+            flash(short)
+        }
+    }
+
+    /// A notice over the panes for a few seconds (unless a connection notice is showing).
+    private func flash(_ text: String) {
+        guard stateNotice == nil else { return }
+        container.notice.stringValue = "  \(text)  "
+        container.notice.isHidden = false
+        container.placeNotice()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            MainActor.assumeIsolated { self?.refreshNotice() }
+        }
     }
 
     func slot(_ slot: SessionSlot, changedModel model: SessionViewModel) {
@@ -884,6 +984,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             case kVK_ANSI_G: return container.panes.searchNext(false)
             case kVK_Return: if let block = focusedBlock { controller?.toggleZoom(block) }; return true
             case kVK_ANSI_W: if let active = model.tabs.first(where: \.isActive) { controller?.closeTab(active.windowID) }; return true
+            case kVK_ANSI_T: controller?.undoClose(); return true
             case kVK_ANSI_RightBracket: controller?.focusNextTab(); return true
             case kVK_ANSI_LeftBracket: controller?.focusPreviousTab(); return true
             default: return false
