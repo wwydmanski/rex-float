@@ -112,6 +112,8 @@ final class PanesView: NSView {
     var shortcutHandler: ((NSEvent) -> Bool)?
     var onPaneAction: ((String, PaneAction) -> Void)?
     var onFocusPane: ((String) -> Void)?
+    /// A short notice to show over the panes (uploads); nil takes it down.
+    var onNotice: ((String?) -> Void)?
     var onResize: ((SplitInfo, Double) -> Void)?
 
     private(set) var cards: [String: PaneCardView] = [:]
@@ -225,6 +227,12 @@ final class PanesView: NSView {
             guard let id = view?.paneID else { return }
             controller?.write(data, to: id)
         }
+        view.onDropFiles = { [weak self, weak view, weak controller] files in
+            // A local pane gets the paths pasted (the view does that); a remote one gets the files.
+            guard let self, let controller, controller.isRemote, let id = view?.paneID else { return false }
+            self.upload(files, to: id, controller: controller)
+            return true
+        }
         view.onOpenLink = { [weak view, weak controller] text in
             // Remote session: a file path is on the remote machine, so show it there, in less, beside the pane.
             guard let controller, controller.isRemote, let id = view?.paneID,
@@ -237,6 +245,31 @@ final class PanesView: NSView {
             return true
         }
         return view
+    }
+
+    /// Files dropped on a remote pane go to its machine; their paths are typed there once all arrived.
+    /// Folders can't go this way (Rex uploads single files), so they are left out with a notice.
+    private func upload(_ files: [URL], to blockID: String, controller: SessionController) {
+        let regular = files.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+        let skipped = files.count - regular.count
+        let skippedNote = skipped == 0 ? "" : " (folders can't be dropped on a remote pane: use rex cp -r)"
+        guard !regular.isEmpty else { onNotice?("Nothing uploaded" + skippedNote); return }
+        let total = regular.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        let what = regular.count == 1 ? regular[0].lastPathComponent : "\(regular.count) files"
+        let slow = total > 1 << 20
+        if slow || skipped > 0 { onNotice?("Uploading \(what)…" + skippedNote) }
+        if ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_DROP"] == "1" {
+            print("drop: uploading", regular.count, "files,", total, "bytes; skipped", skipped); fflush(stdout)  // no names
+        }
+        controller.upload(regular, to: blockID) { [weak self] failure in
+            MainActor.assumeIsolated {
+                if ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_DROP"] == "1" {
+                    print("drop: result", failure ?? "ok"); fflush(stdout)
+                }
+                if let failure { self?.onNotice?("Upload of \(what) failed: \(failure)") }
+                else if slow && skipped == 0 { self?.onNotice?(nil) }
+            }
+        }
     }
 
     private static func recycle(_ view: TerminalView) {

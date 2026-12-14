@@ -32,6 +32,9 @@ public final class TerminalView: NSView, NSTextInputClient {
     /// Find in scrollback (libghostty's search): match count and the selected match, nil when unknown.
     public var onSearchTotal: ((Int?) -> Void)?
     public var onSearchSelected: ((Int?) -> Void)?
+    /// Files dropped on the view. Return true when handled (a remote pane uploads them); otherwise
+    /// their paths are pasted, shell-escaped, as for a drop on a local terminal.
+    public var onDropFiles: (([URL]) -> Bool)?
 
     private var surface: ghostty_surface_t?
     private var markedText = NSMutableAttributedString()
@@ -56,6 +59,7 @@ public final class TerminalView: NSView, NSTextInputClient {
     public func createSurface() -> Bool {
         guard surface == nil, let app = GhosttyRuntime.shared.app else { return surface != nil }
         wantsLayer = true
+        registerForDraggedTypes([.fileURL, .string])
         var options = ghostty_surface_config_new()
         options.platform_tag = GHOSTTY_PLATFORM_MACOS
         options.platform.macos.nsview = Unmanaged.passUnretained(self).toOpaque()
@@ -223,6 +227,55 @@ public final class TerminalView: NSView, NSTextInputClient {
     public func paste() {
         guard let surface, let string = NSPasteboard.general.string(forType: .string), !string.isEmpty else { return }
         string.withCString { ghostty_surface_paste_text(surface, $0, UInt(strlen($0))) }
+    }
+
+    private func paste(text string: String) {
+        guard let surface, !string.isEmpty else { return }
+        string.withCString { ghostty_surface_paste_text(surface, $0, UInt(strlen($0))) }
+    }
+
+    // MARK: Drag and drop
+
+    private static func droppedFiles(_ info: NSDraggingInfo) -> [URL] {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                       options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        return urls ?? []
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard surface != nil else { return [] }
+        if !Self.droppedFiles(sender).isEmpty { return .copy }
+        return sender.draggingPasteboard.string(forType: .string) != nil ? .copy : []
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard surface != nil else { return false }
+        window?.makeFirstResponder(self)
+        let files = Self.droppedFiles(sender)
+        if !files.isEmpty { drop(files); return true }
+        guard let text = sender.draggingPasteboard.string(forType: .string) else { return false }
+        paste(text: text)
+        return true
+    }
+
+    /// What a drop of files does: `onDropFiles` (a remote pane uploads them), else paste their paths.
+    public func drop(_ files: [URL]) {
+        if onDropFiles?(files) == true { return }
+        paste(text: files.map { Self.shellEscaped($0.path) }.joined(separator: " "))
+    }
+
+    /// A path as one shell word: backslashes before the characters a shell would read specially
+    /// (the same set Ghostty escapes for a drop).
+    public static func shellEscaped(_ path: String) -> String {
+        let special = Set("\\ ()[]{}<>\"'`!#$&;|*?\t")
+        var out = ""
+        for ch in path {
+            if special.contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out
     }
 
     /// Searches the screen and scrollback for `needle`; an empty needle clears the highlights.

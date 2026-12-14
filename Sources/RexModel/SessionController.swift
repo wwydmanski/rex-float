@@ -592,6 +592,60 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         ])
     }
 
+    /// Sends files dropped on a pane to the pane's machine (`upload_begin`, one stream per file, in
+    /// one batch); once all have arrived the terminal types their paths, as a local drop would.
+    /// `done` runs on the main queue with nil, or a short reason when nothing was typed.
+    public func upload(_ files: [URL], to blockID: String, done: @escaping @Sendable (String?) -> Void) {
+        let thread = Thread {
+            let failure = self.runUpload(files, to: blockID)
+            DispatchQueue.main.async { done(failure) }
+        }
+        thread.name = "rexfloat.upload"
+        thread.start()
+    }
+
+    private func runUpload(_ files: [URL], to blockID: String) -> String? {
+        guard !files.isEmpty else { return nil }
+        guard let conn = paneConnection() else { return "not connected" }
+        let batch = files.count > 1 ? UUID().uuidString.lowercased() : nil
+        var streams: [ByteUpload] = []
+        do {
+            for (index, url) in files.enumerated() {
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                let size = Int(try handle.seekToEnd())
+                try handle.seek(toOffset: 0)
+                var args: JSON = ["ref": "upload:" + UUID().uuidString.lowercased(),
+                                  "name": url.lastPathComponent, "size": size]
+                if let batch { args["batch"] = batch; args["index"] = index; args["count"] = files.count }
+                let box = ResultBox()
+                conn.control.call("com.superlogical.terminal.upload_begin",
+                                  ["session_id": conn.sessionID, "block_id": blockID, "args": args]) { box.fulfil($0) }
+                let reply = try box.wait(timeout: 15)
+                guard let text = reply["ticket"] as? String,
+                      let ticket = TerminalDataStream.decodeTicket(text) else { throw ControlError.invalidResponse }
+                let stream = try ByteUpload(socketPath: conn.socketPath, ticket: ticket)
+                streams.append(stream)
+                try stream.send(handle, size: size)
+            }
+        } catch {
+            streams.forEach { $0.cancel() }
+            switch error {
+            case ControlError.rejected(let code, _) where code == "too_large": return "too large for the server"
+            case ControlError.rejected(let code, _) where code == "method_not_found": return "this Rex server can't receive files"
+            case ControlError.rejected(let code, _): return code
+            case is CocoaError: return "couldn't read the file"
+            default: return "connection failed"
+            }
+        }
+        // A batch's streams all end once its last file is in and the paths are typed.
+        for stream in streams where !stream.waitForOK(timeout: 120) {
+            streams.forEach { $0.cancel() }
+            return "the server refused it"
+        }
+        return nil
+    }
+
     public func split(_ blockID: String, _ direction: SplitDirection) {
         act("session.new_split", [
             "anchor_id": blockID,

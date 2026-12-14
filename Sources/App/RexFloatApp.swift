@@ -436,6 +436,18 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 MainActor.assumeIsolated { print("undo-test: after", tabs()); fflush(stdout) }
             }
         }
+        if let list = DebugDriver.value(after: "--drop-test") {
+            // dev, disposable session only: drops the given files (colon-separated) on the focused pane after 8 s,
+            // through the same path as a real drop. REXFLOAT_DEBUG_DROP=1 prints counts and the result.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [self] in
+                MainActor.assumeIsolated {
+                    let files = list.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+                    guard let view = container.panes.focusedTerminal else { print("drop-test: no pane"); return }
+                    view.drop(files)
+                    print("drop-test: dropped", files.count, "files"); fflush(stdout)
+                }
+            }
+        }
         if let mode = DebugDriver.value(after: "--appearance-test") {
             // dev: switch this process (not the system) to light or dark after a moment, as a system change would.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -712,6 +724,9 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             slot.controller.focusBlock(block)
         }
         panes.onResize = { [weak slot] split, ratio in slot?.controller.resizeSplit(split, ratio: ratio) }
+        panes.onNotice = { [weak self] text in
+            if let text { self?.flash(text) } else { self?.refreshNotice() }
+        }
         controller.onSessionResolved = { [weak self, weak slot] id, _, host in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

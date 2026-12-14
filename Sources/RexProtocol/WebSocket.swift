@@ -116,6 +116,8 @@ public final class WebSocketConnection: @unchecked Sendable {
     private var isClosed = false
     private let stateLock = NSLock()
     public private(set) var subprotocol: String = ""
+    /// The status code of the peer's close frame, once one arrived (nil if it sent none).
+    public private(set) var closeCode: UInt16?
 
     public init(socketPath: String, path: String, subprotocol: String) throws {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -215,6 +217,9 @@ public final class WebSocketConnection: @unchecked Sendable {
                 case WebSocketFrame.Opcode.pong.rawValue:
                     break
                 case WebSocketFrame.Opcode.close.rawValue:
+                    if frame.payload.count >= 2 {
+                        closeCode = UInt16(frame.payload[frame.payload.startIndex]) << 8 | UInt16(frame.payload[frame.payload.startIndex + 1])
+                    }
                     try? sendFrame(.close, frame.payload.prefix(2))
                     shutdownSocket()
                     throw WebSocketError.closed
