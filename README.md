@@ -7,6 +7,8 @@ and font.
 
 Unofficial. Not affiliated with Superlogical.
 
+![Rex Float: a Rex session with two panes, its tabs and the session selector](images/rex-float.png)
+
 ## Prerequisites
 
 - macOS 15 or later on Apple Silicon.
@@ -44,6 +46,9 @@ open .build/RexFloat.app
 The app runs from the menu bar and has no Dock icon.
 
 - **⌘⇧E** shows or hides the panel; change it in **Settings** (**⌘,** in the panel, or Settings… in the menu bar menu). **⌘⇧P** pins it: with `hideOnFocusLoss` on, a pinned panel stays open when you click elsewhere.
+- **Updates**: when a new version is out, an **Update to …** button appears at the right of the tab bar. One click
+  downloads it, checks it and restarts Rex Float; your sessions keep running in Rex. **Check for Updates…** in the
+  menu bar menu checks right away. Turn automatic checks off in **Settings** (⌘,).
 - Hold **⌘** for a second to see each tab's shortcut (⌘1…⌘8, ⌘9 the last tab). The name with ⌃⌄ on the left, before the divider, is the session selector (⌘K), not a tab.
 - **⌘F** finds text in the focused pane, scrollback included (the selection seeds the field). Return or **⌘G** goes to the next match, ⇧Return or **⌘⇧G** to the previous one, Esc closes. ⌃F stays with the terminal (forward a character, page down in less and vim).
 - **Remote hosts** are managed in **Settings** (⌘,): drag rows (or use the arrows) to reorder, double-click a name or address to change it, **+** adds one (installing Rex there if you agree), **−** takes one off the list (nothing on the host changes). In the switcher, drag a host's header to reorder. The order is Rex Float's own (in `state.json`); names, addresses and removals go to Rex's host list, so Rex.app sees them too.
@@ -93,8 +98,15 @@ the background so that switching to them is instant.
   hosts, this means it opens ssh connections to them at startup.
 - It connects only to the local Rex socket, and to remote hosts only through ssh tunnels to their Unix sockets. It
   opens no TCP ports, sends no telemetry and never writes terminal content to disk.
+- Update checks fetch `update.json` from this repository's latest GitHub release every 6 hours (and the zip when you
+  click Update), with no identifiers or cookies. An update is installed only if it is signed with the release key
+  (Ed25519), has a newer version, the same bundle ID and a valid code signature. Rex Float must be in a folder you
+  can write to (as in /Applications for an admin user).
 
 ## Development
+
+Releases: `scripts/update-key.sh` once per machine (keeps the signing key in the login Keychain), then
+`RELEASE_NOTES=notes.txt scripts/make-release.sh`, and upload the dmg, the zip and `.build/update.json` to the release.
 
 ```sh
 scripts/test-unit.sh                                 # offline protocol checks
