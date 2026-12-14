@@ -29,6 +29,8 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     /// ⌘ is held: each tab shows its ⌘1…⌘9 shortcut (⌘9 is the last tab).
     private var showNumbers = false { didSet { if showNumbers != oldValue { needsDisplay = true } } }
     private var flagsMonitor: Any?
+    /// Shows the numbers once ⌘ has been held for a second, so quick ⌘-shortcuts do not flash them.
+    private var numbersTimer: Timer?
     /// The activity popover is open: the eye button stays lit.
     public var activityOpen = false { didSet { needsDisplay = true } }
     /// Something needs the user (a blocked or failed program) somewhere: a dot on the eye.
@@ -100,10 +102,24 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
         super.viewDidMoveToWindow()
         if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor); self.flagsMonitor = nil }
         guard window != nil else { return }
-        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
             guard let self else { return event }
+            // A ⌘-shortcut typed before the second is up: it was not a pause to look, so no numbers.
+            if event.type == .keyDown { numbersTimer?.invalidate(); numbersTimer = nil; return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            showNumbers = flags.contains(.command) && event.window === window
+                .subtracting([.capsLock, .numericPad, .function])
+            numbersTimer?.invalidate()
+            numbersTimer = nil
+            showNumbers = false
+            if flags == .command && event.window === window {
+                numbersTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        let held = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+                        self.showNumbers = held == .command
+                    }
+                }
+            }
             return event
         }
     }
