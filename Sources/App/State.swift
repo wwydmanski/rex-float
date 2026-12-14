@@ -1,10 +1,11 @@
 import AppKit
 import RexModel
 
-/// The only thing Rex Float remembers: which session it showed last and on which host (IDs, never terminal content).
+/// What Rex Float remembers: which session it showed last and on which host (IDs, never terminal content),
+/// the panel's frame and the shortcut set in Settings.
 /// `~/.config/rexfloat/state.json`, written by the app, never read by Rex.
 enum State {
-    struct Stored: Codable { var lastSessionID: String?; var lastHost: RemoteHost?; var panelFrame: [Double]? }
+    struct Stored: Codable { var lastSessionID: String?; var lastHost: RemoteHost?; var panelFrame: [Double]?; var hotkey: String? }
 
     private static var url: URL {
         if let override = ProcessInfo.processInfo.environment["REXFLOAT_STATE"], !override.isEmpty {
@@ -29,6 +30,13 @@ enum State {
         var stored = load()
         stored.lastSessionID = lastSessionID
         stored.lastHost = host
+        write(stored)
+    }
+
+    /// The shortcut chosen in Settings (nil: config.json's, else the default).
+    static func save(hotkey: String?) {
+        var stored = load()
+        stored.hotkey = hotkey
         write(stored)
     }
 

@@ -43,7 +43,7 @@ open .build/RexFloat.app
 
 The app runs from the menu bar and has no Dock icon.
 
-- **⌘⇧E** shows or hides the panel. **⌘⇧P** pins it: with `hideOnFocusLoss` on, a pinned panel stays open when you click elsewhere.
+- **⌘⇧E** shows or hides the panel; change it in **Settings** (**⌘,** in the panel, or Settings… in the menu bar menu). **⌘⇧P** pins it: with `hideOnFocusLoss` on, a pinned panel stays open when you click elsewhere.
 - To move the panel, drag the empty part of the tab bar. To resize it, drag its edges. Its position is
   remembered. To put it back in the default place, use Reset Panel Position in the menu bar menu.
 - Session name (top left) or **⌘K**: session switcher. **⌘1–⌘9** opens a session, **⌘N** creates a new one, and

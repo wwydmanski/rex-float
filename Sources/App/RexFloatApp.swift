@@ -137,6 +137,8 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
     private var model = SessionViewModel.empty
     private var statusItem: NSStatusItem?
     private var toggleHotKey: GlobalHotKey?
+    private var toggleItem: NSMenuItem?
+    private var settingsWindow: SettingsWindow?
     private var statusLine = NSMenuItem(title: "Connecting…", action: nil, keyEquivalent: "")
     private var pinItem: NSMenuItem?
     private var config = Config()
@@ -307,6 +309,33 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             }
         }
         if let label = DebugDriver.value(after: "--bench-switch") { benchSwitch(toRemoteLabel: label) }
+        if let path = DebugDriver.value(after: "--settings-test") {
+            // dev: open Settings, record ⌃⌥R through the recorder with a synthesized key press, screenshot it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                MainActor.assumeIsolated {
+                    openSettings()
+                    guard let window = settingsWindow?.window else { return }
+                    func button(_ view: NSView) -> NSButton? {
+                        if let b = view as? NSButton, b.title != "Reset" { return b }
+                        for sub in view.subviews { if let b = button(sub) { return b } }
+                        return nil
+                    }
+                    button(window.contentView!)?.performClick(nil)
+                    let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .option],
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, characters: "®", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15)!
+                    NSApp.sendEvent(key)
+                    print("settings-test: stored", State.load().hotkey ?? "nil", "menu", toggleItem?.title ?? "")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        MainActor.assumeIsolated {
+                            print("settings-test: screenshot", DebugDriver.screenshot(of: window, to: path))
+                            fflush(stdout)
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+        }
         if args.contains("--bench-tabs") {
             // dev: switch between the first two tabs a few times; time until the shown panes have content.
             Task { @MainActor in
@@ -410,6 +439,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         let toggle = NSMenuItem(title: "Toggle Panel", action: #selector(togglePanel), keyEquivalent: "")
         toggle.target = self
         menu.addItem(toggle)
+        toggleItem = toggle
         let pin = NSMenuItem(title: "Keep Panel Open (⌘⇧P)", action: #selector(togglePin), keyEquivalent: "")
         pin.target = self
         menu.addItem(pin)
@@ -418,21 +448,57 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         reset.target = self
         menu.addItem(reset)
         menu.addItem(.separator())
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
         menu.addItem(withTitle: "Quit Rex Float", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
     }
 
+    /// Settings wins over config.json, which wins over the default.
+    private var hotkeySpec: String { State.load().hotkey ?? config.hotkey ?? ShortcutText.defaultSpec }
+
     private func registerHotKey() {
-        let spec = config.hotkey ?? "cmd+shift+e"
-        guard let parsed = ShortcutParser.parse(spec) else {
-            statusLine.title = "Invalid shortcut “\(spec)”"
-            return
-        }
-        let hotKey = GlobalHotKey(id: 1) { [weak self] in self?.togglePanel() }
-        let status = hotKey.register(keyCode: parsed.keyCode, modifiers: parsed.modifiers)
-        if status != noErr { statusLine.title = "Shortcut \(spec) unavailable (\(status))" }
+        let spec = hotkeySpec
+        if let error = register(spec) { statusLine.title = error }
+        toggleItem?.title = "Toggle Panel (\(ShortcutText.display(spec)))"
+    }
+
+    /// Registers `spec` as the panel shortcut; returns why it failed (the previous one stays then).
+    @discardableResult
+    private func register(_ spec: String) -> String? {
+        guard let parsed = ShortcutParser.parse(spec) else { return "Invalid shortcut “\(spec)”" }
+        let hotKey = toggleHotKey ?? GlobalHotKey(id: 1) { [weak self] in self?.togglePanel() }
         toggleHotKey = hotKey
+        let status = hotKey.register(keyCode: parsed.keyCode, modifiers: parsed.modifiers)
+        return status == noErr ? nil : "\(ShortcutText.display(spec)) is in use by another app."
+    }
+
+    @objc private func openSettings() {
+        if settingsWindow == nil {
+            let window = SettingsWindow()
+            window.current = { [weak self] in self?.hotkeySpec ?? ShortcutText.defaultSpec }
+            window.configOverridden = { [weak self] in self?.config.hotkey != nil && State.load().hotkey != nil }
+            window.setRecording = { [weak self] recording in
+                guard let self else { return }
+                if recording { toggleHotKey?.unregister() } else { register(hotkeySpec) }
+            }
+            window.apply = { [weak self] spec in
+                guard let self else { return nil }
+                let previous = hotkeySpec
+                if let error = register(spec) {
+                    register(previous)
+                    return error
+                }
+                State.save(hotkey: spec == (config.hotkey ?? ShortcutText.defaultSpec) ? nil : spec)
+                toggleItem?.title = "Toggle Panel (\(ShortcutText.display(spec)))"
+                return "Saved. \(ShortcutText.display(spec)) now shows and hides the panel."
+            }
+            settingsWindow = window
+        }
+        panel.hide()
+        settingsWindow?.present()
     }
 
     @objc private func togglePanel() { panel.toggle() }
@@ -694,6 +760,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             case "[": controller?.focusPreviousPane(); return true
             case "]": controller?.focusNextPane(); return true
             case "k": openSwitcher(); return true
+            case ",": openSettings(); return true
             case "n": switcherCreate(label: nil, host: nil); return true
             case "1", "2", "3", "4", "5", "6", "7", "8", "9":
                 guard let number = Int(key), !model.tabs.isEmpty else { return true }
