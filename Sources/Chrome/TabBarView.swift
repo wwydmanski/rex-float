@@ -11,6 +11,7 @@ public protocol TabBarDelegate: AnyObject {
     func tabBarOpenSwitcher()
     func tabBarHidePanel()
     func tabBarOpenActivity()
+    func tabBarUpdate()
 }
 
 /// The tab strip (F11, F12): one tab per Rex window, with activity indicators from the
@@ -35,6 +36,11 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     public var activityOpen = false { didSet { needsDisplay = true } }
     /// Something needs the user (a blocked or failed program) somewhere: a dot on the eye.
     public var activityBadge: NSColor? { didSet { needsDisplay = true } }
+    /// A newer Rex Float is out (or being installed): a button left of the eye says so (nil: none).
+    public var updateTitle: String? { didSet { if updateTitle != oldValue { needsDisplay = true; refreshToolTip() } } }
+    public var updateToolTip: String? { didSet { refreshToolTip() } }
+    /// Kept: a tooltip's owner is not retained by the view.
+    private var toolTipText: NSString?
     private var tracking: NSTrackingArea?
     private var editor: NSTextField?
     private var editingWindowID: String?
@@ -74,8 +80,15 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     private var eyeRect: NSRect { NSRect(x: plusRect.minX - 42, y: 10, width: 36, height: bounds.height - 20) }
     /// Where the activity popover hangs from (in this view's coordinates).
     public var activityAnchor: NSRect { eyeRect }
+    private var updateRect: NSRect? {
+        guard let updateTitle else { return nil }
+        let width = textWidth(updateTitle, size: 12) + 40
+        return NSRect(x: eyeRect.minX - 8 - width, y: 14, width: width, height: bounds.height - 28)
+    }
+    /// The tabs end before the update button, or the eye.
+    private var tabsMaxX: CGFloat { updateRect?.minX ?? eyeRect.minX }
     private func tabWidth() -> CGFloat {
-        let available = eyeRect.minX - sessionRect.maxX - 33
+        let available = tabsMaxX - sessionRect.maxX - 33
         guard !tabs.isEmpty else { return 180 }
         return max(110, min(260, available / CGFloat(tabs.count) - 6))
     }
@@ -122,6 +135,17 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
             }
             return event
         }
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        refreshToolTip()
+    }
+
+    private func refreshToolTip() {
+        removeAllToolTips()
+        toolTipText = updateToolTip as NSString?
+        if let rect = updateRect, let toolTipText { addToolTip(rect, owner: toolTipText, userData: nil) }
     }
 
     private func textWidth(_ text: String, size: CGFloat) -> CGFloat {
@@ -216,6 +240,21 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
             NSBezierPath(ovalIn: eyeRect.insetBy(dx: 0, dy: max((eyeRect.height - eyeRect.width) / 2, 0))).fill()
         }
         drawSymbol("eye", in: eyeRect, weight: .medium, size: 15)
+        if let rect = updateRect, let updateTitle {
+            // Accent pill, like a call to action: it is the one thing in the bar that is not about Rex.
+            NSColor.controlAccentColor.withAlphaComponent(hovered == -4 ? 1 : 0.85).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
+            if let arrow = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold)) {
+                let tinted = NSImage(size: arrow.size, flipped: false) { frame in
+                    arrow.draw(in: frame); NSColor.white.set(); frame.fill(using: .sourceAtop); return true
+                }
+                tinted.draw(in: NSRect(x: rect.minX + 10, y: rect.midY - arrow.size.height / 2, width: arrow.size.width, height: arrow.size.height),
+                            from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            (updateTitle as NSString).draw(at: NSPoint(x: rect.minX + 29, y: rect.midY - 8),
+                                           withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white])
+        }
         if let badge = activityBadge {
             badge.setFill()
             NSBezierPath(ovalIn: NSRect(x: eyeRect.maxX - 11, y: eyeRect.minY + 6, width: 7, height: 7)).fill()
@@ -293,6 +332,7 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
         }
         if plusRect.contains(point) { return (tabs.count, false) }
         if eyeRect.contains(point) { return (-3, false) }
+        if let rect = updateRect, rect.contains(point) { return (-4, false) }
         if sessionRect.contains(point) { return (-1, false) }
         return (nil, false)
     }
@@ -328,6 +368,7 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
         }
         if index == -1 { delegate?.tabBarOpenSwitcher(); return }
         if index == -3 { delegate?.tabBarOpenActivity(); return }
+        if index == -4 { delegate?.tabBarUpdate(); return }
         if index == tabs.count { delegate?.tabBarNewTab(); return }
         let tab = tabs[index]
         if result.close { delegate?.tabBarClose(tab.windowID); return }

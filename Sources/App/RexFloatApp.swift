@@ -141,6 +141,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
     private var settingsWindow: SettingsWindow?
     private var statusLine = NSMenuItem(title: "Connecting…", action: nil, keyEquivalent: "")
     private var pinItem: NSMenuItem?
+    private var updateItem: NSMenuItem?
     private var config = Config()
     private var warning: String?
 
@@ -201,6 +202,8 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
 
         installOutsideClickMonitor()
         buildMenu()
+        Updates.shared.onChange = { [weak self] in self?.updatesChanged() }
+        Updates.shared.start()
         registerHotKey()
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main
@@ -443,6 +446,10 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 }
             }
         }
+        if let version = DebugDriver.value(after: "--update-button") {
+            // dev: show the tab bar's update button as if that version were out (screenshots).
+            container.tabBar.updateTitle = "Update to \(version)"
+        }
         if let path = DebugDriver.value(after: "--screenshot") {
             DispatchQueue.main.asyncAfter(deadline: .now() + (args.contains("--switcher") || args.contains("--activity") || args.contains("--add-host-test") ? 9.0 : (args.contains("--split") || args.contains("--search-test") ? 6.0 : 4.0))) { [self] in
                 MainActor.assumeIsolated {
@@ -523,6 +530,10 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+        let update = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        update.target = self
+        menu.addItem(update)
+        updateItem = update
         menu.addItem(withTitle: "Quit Rex Float", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
@@ -914,6 +925,37 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
     }
 
     // MARK: ActivityDelegate
+
+    func tabBarUpdate() { Updates.shared.install() }
+
+    private func updatesChanged() {
+        let updates = Updates.shared
+        container.tabBar.updateTitle = updates.buttonTitle
+        container.tabBar.updateToolTip = updates.buttonToolTip
+        updateItem?.title = updates.availableVersion.map { "Update to \($0)…" } ?? "Check for Updates…"
+    }
+
+    /// The menu bar menu's item: installs a known update, else checks now and says what it found.
+    @objc private func checkForUpdates() {
+        let updates = Updates.shared
+        if updates.availableVersion != nil { updates.install(); return }
+        Task {
+            let error = await updates.check()
+            let alert = NSAlert()
+            alert.messageText = "Rex Float"
+            if let error {
+                alert.informativeText = error
+            } else if let version = updates.availableVersion {
+                alert.informativeText = "Rex Float \(version) is available (you have \(updates.currentVersion))."
+                alert.addButton(withTitle: "Install and Restart")
+                alert.addButton(withTitle: "Later")
+            } else {
+                alert.informativeText = "Rex Float \(updates.currentVersion) is the latest version."
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn, updates.availableVersion != nil { updates.install() }
+        }
+    }
 
     func tabBarOpenActivity() {
         guard container.activity.isHidden else { container.activity.dismiss(); return }

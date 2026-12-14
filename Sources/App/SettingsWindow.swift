@@ -47,10 +47,11 @@ final class SettingsWindow: NSWindowController {
     let hosts = HostsSettingsView()
     private let recorder = NSButton(title: "", target: nil, action: nil)
     private let message = NSTextField(labelWithString: "")
+    private let autoUpdate = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
     private var monitor: Any?
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 370),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 410),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Rex Float Settings"
         window.isReleasedWhenClosed = false
@@ -70,9 +71,15 @@ final class SettingsWindow: NSWindowController {
         let row = NSStackView(views: [label, recorder, reset])
         row.spacing = 10
         recorder.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        autoUpdate.target = self
+        autoUpdate.action = #selector(toggleAutoUpdate)
+        let version = NSTextField(labelWithString: "Version \(Updates.shared.currentVersion)")
+        version.textColor = .secondaryLabelColor
+        let updates = NSStackView(views: [autoUpdate, version])
+        updates.spacing = 16
         let line = NSBox()
         line.boxType = .separator
-        let stack = NSStackView(views: [row, message, line, hosts])
+        let stack = NSStackView(views: [row, message, updates, line, hosts])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -108,6 +115,7 @@ final class SettingsWindow: NSWindowController {
 
     private func refresh(note: String?) {
         recorder.title = ShortcutText.display(current())
+        autoUpdate.state = Updates.automaticChecks ? .on : .off
         message.stringValue = note ?? (configOverridden()
             ? "Overrides the hotkey in ~/.config/rexfloat/config.json."
             : "Click the shortcut, then press a new one with ⌘, ⌥, ⌃ or ⇧. Esc cancels.")
@@ -135,6 +143,12 @@ final class SettingsWindow: NSWindowController {
 
     private func stopRecording() {
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil; setRecording?(false) }
+    }
+
+    /// Off: no request leaves the app until "Check for Updates…" is chosen.
+    @objc private func toggleAutoUpdate() {
+        State.save(autoUpdate: autoUpdate.state == .on)
+        Updates.shared.start()
     }
 
     @objc private func resetShortcut() {

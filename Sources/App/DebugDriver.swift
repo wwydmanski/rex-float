@@ -3,6 +3,7 @@ import FloatPanel
 import TerminalSurface
 
 /// Developer aids, only active with explicit command line flags:
+///   --update-button V   show the update button for version V
 ///   --screenshot PATH   after the panel was shown, save a PNG of the panel window and quit
 ///   --type TEXT         type TEXT (ASCII; `\r` is Return) through synthesized key events
 /// Neither flag is used in normal operation. Terminal content is never logged.

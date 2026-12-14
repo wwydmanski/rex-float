@@ -5,7 +5,7 @@ import RexModel
 /// the panel's frame and the shortcut set in Settings.
 /// `~/.config/rexfloat/state.json`, written by the app, never read by Rex.
 enum State {
-    struct Stored: Codable { var lastSessionID: String?; var lastHost: RemoteHost?; var panelFrame: [Double]?; var hotkey: String?; var hostOrder: [String]? }
+    struct Stored: Codable { var lastSessionID: String?; var lastHost: RemoteHost?; var panelFrame: [Double]?; var hotkey: String?; var hostOrder: [String]?; var autoUpdate: Bool? }
 
     private static var url: URL {
         if let override = ProcessInfo.processInfo.environment["REXFLOAT_STATE"], !override.isEmpty {
@@ -44,6 +44,13 @@ enum State {
     static func save(hostOrder: [String]) {
         var stored = load()
         stored.hostOrder = hostOrder
+        write(stored)
+    }
+
+    /// Whether to look for updates by itself (nil: yes).
+    static func save(autoUpdate: Bool) {
+        var stored = load()
+        stored.autoUpdate = autoUpdate
         write(stored)
     }
 
