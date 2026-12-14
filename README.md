@@ -48,7 +48,7 @@ The app runs from the menu bar and has no Dock icon.
   remembered. To put it back in the default place, use Reset Panel Position in the menu bar menu.
 - Session name (top left) or **⌘K**: session switcher. **⌘1–⌘9** opens a session, **⌘N** creates a new one, and
   "Add Remote Host…" adds a host.
-- **⌘-click** a link to open it. This works in programs that capture the mouse too.
+- **⌘-click** a link to open it. This works in programs that capture the mouse too. In a remote session, ⌘-clicking a file path (`/x`, `./x`, `~/x`, `dir/x`, with an optional `:line`) opens the file in `less` in a new pane on the right; `q` closes it.
 - Tabs: **⌘T** new, **⌘1–⌘9** go to tab, **⌘[** / **⌘]** previous / next. Double-click a tab to rename it, drag it to reorder. Closing the last tab of a session closes the session. The tab icon follows the program in the focused pane, using the program glyphs of the installed Rex.app.
 - Panes: **⌘D** split right, **⌘⇧D** split down, **⌘W** close, **⌘⇧↩** zoom, **⌘⌥ arrows** move focus. Drag a
   divider to resize.

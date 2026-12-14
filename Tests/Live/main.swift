@@ -165,6 +165,17 @@ let groups = Groups()
 await controller.listSessions { g in groups.lock.lock(); groups.all.append(g); groups.lock.unlock() }
 groups.lock.lock(); let gs = groups.all; groups.lock.unlock()
 check(gs.first?.host == nil && gs.first?.sessions.contains { $0.label == label } == true, "local group lists this session")
+// Links: which ⌘-clicked texts are files (opened in less on a remote host), with an optional line.
+func fileLink(_ t: String) -> String { SessionController.linkedFile(t).map { "\($0.path)|\($0.line.map(String.init) ?? "-")" } ?? "url" }
+check(fileLink("/etc/hosts") == "/etc/hosts|-", "absolute path is a file link")
+check(fileLink("./src/main.py:12") == "./src/main.py|12", "relative path with line")
+check(fileLink("src/a.swift:3:7") == "src/a.swift|3", "path with line and column")
+check(fileLink("main.py:12") == "main.py|12", "bare file with line is not a URL scheme")
+check(fileLink("~/notes.md") == "~/notes.md|-", "home path")
+check(fileLink("file:///var/log/syslog") == "/var/log/syslog|-", "file URL")
+check(fileLink("https://example.com/a.txt") == "url", "web URL is not a file")
+check(fileLink("mailto:someone@example.com") == "url", "mailto is not a file")
+
 // Remote checks run only with REXFLOAT_TEST_HOST=<Rex host label> (a host from `rex hosts`).
 let testHost = ProcessInfo.processInfo.environment["REXFLOAT_TEST_HOST"]
 if let testHost {

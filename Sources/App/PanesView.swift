@@ -153,6 +153,17 @@ final class PanesView: NSView {
             guard let id = view?.paneID else { return }
             controller?.write(data, to: id)
         }
+        view.onOpenLink = { [weak view, weak controller] text in
+            // Remote session: a file path is on the remote machine, so show it there, in less, beside the pane.
+            guard let controller, controller.isRemote, let id = view?.paneID,
+                  let file = SessionController.linkedFile(text) else { return false }
+            if ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_NOOPEN"] == "1" {
+                print("debug: remote file link, line", file.line.map(String.init) ?? "none")  // never the path
+                fflush(stdout)
+            }
+            controller.openFile(file.path, line: file.line, beside: id)
+            return true
+        }
         return view
     }
 

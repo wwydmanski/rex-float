@@ -27,6 +27,8 @@ public final class TerminalView: NSView, NSTextInputClient {
     private let paneLock = NSLock()
     private var _paneID: String?
     public var onTitleChange: ((String) -> Void)?
+    /// A ⌘-clicked link (URL or file path). Return true when handled; otherwise it opens on this Mac.
+    public var onOpenLink: ((String) -> Bool)?
 
     private var surface: ghostty_surface_t?
     private var markedText = NSMutableAttributedString()
@@ -432,6 +434,7 @@ public final class TerminalView: NSView, NSTextInputClient {
             let raw = open.url
             let text = String(decoding: UnsafeBufferPointer(start: UnsafeRawPointer(raw).assumingMemoryBound(to: UInt8.self),
                                                             count: Int(open.len)), as: UTF8.self)
+            if onOpenLink?(text) == true { return true }
             let url = URL(string: text) ?? URL(fileURLWithPath: (text as NSString).expandingTildeInPath)
             if ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_NOOPEN"] == "1" {
                 print("debug: open_url action, kind", open.kind.rawValue)  // never the URL itself

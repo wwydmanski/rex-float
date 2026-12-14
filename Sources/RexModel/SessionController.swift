@@ -540,6 +540,45 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         return ["block": block]
     }
 
+    /// The shown session is on a remote host (its files are not on this Mac).
+    public var isRemote: Bool { lock.lock(); defer { lock.unlock() }; return currentHost != nil }
+
+    /// A file path from a link (`/x`, `./x`, `~/x`, `dir/x`, `file:///x`, optionally `:line[:col]`),
+    /// or nil for a URL of any other scheme.
+    public static func linkedFile(_ text: String) -> (path: String, line: Int?)? {
+        var target = text
+        if let colon = target.firstIndex(of: ":"),
+           target[..<colon].range(of: "^[A-Za-z][A-Za-z0-9+.-]*$", options: .regularExpression) != nil,
+           target[colon...].hasPrefix("://")
+            || ["file", "mailto", "tel", "magnet", "news", "ssh"].contains(target[..<colon].lowercased()) {
+            guard target.lowercased().hasPrefix("file:"), let url = URL(string: target), !url.path.isEmpty else { return nil }
+            target = url.path
+        }
+        var line: Int?
+        if let r = target.range(of: ":([0-9]+)(:[0-9]+)?$", options: .regularExpression) {
+            line = Int(target[r].dropFirst().split(separator: ":").first ?? "")
+            target = String(target[..<r.lowerBound])
+        }
+        return target.isEmpty ? nil : (target, line)
+    }
+
+    /// Opens a file of the session's machine in `less`, in a new pane right of `blockID`, in that pane's
+    /// directory (so relative paths work). The pane closes when less quits.
+    public func openFile(_ path: String, line: Int?, beside blockID: String) {
+        lock.lock(); let cwd = cwds[blockID]; lock.unlock()
+        // The path and line reach sh as arguments, never as script text; sh only expands a leading ~/.
+        let script = #"p=$1; case $p in "~/"*) p=$HOME/${p#"~/"};; esac; if [ -n "$2" ]; then exec less "+$2" -- "$p"; else exec less -- "$p"; fi"#
+        var options: JSON = ["shell": "none", "command": ["/bin/sh", "-c", script, "sh", path, line.map(String.init) ?? ""]]
+        if let cwd { options["cwd"] = cwd }
+        act("session.new_split", [
+            "anchor_id": blockID,
+            "direction": "horizontal",
+            "side": "after",
+            "layout": ["block": ["flavor": "com.superlogical.terminal.shell", "options": options]],
+            "focus": true,
+        ])
+    }
+
     public func split(_ blockID: String, _ direction: SplitDirection) {
         act("session.new_split", [
             "anchor_id": blockID,
