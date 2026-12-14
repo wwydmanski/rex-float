@@ -87,16 +87,24 @@ final class PanesView: NSView {
         order.first(where: \.isFocused).flatMap { cards[$0.blockID]?.terminal } ?? order.first.flatMap { cards[$0.blockID]?.terminal }
     }
     var allTerminals: [TerminalView] { cards.values.map(\.terminal) }
+    /// dev: the shown panes all have their stream (content) up.
+    var shownReady: Bool { !shownIDs.isEmpty && shownIDs.allSatisfy { cards[$0].map { !$0.isHidden && $0.terminal.alphaValue == 1 } ?? false } }
 
-    func apply(panes: [PaneInfo], splits: [SplitInfo]) {
+    /// Panes of the other tabs: streaming, laid out, hidden.
+    private var backgroundOrder: [PaneInfo] = []
+    private var shownIDs: Set<String> = []
+
+    func apply(panes: [PaneInfo], splits: [SplitInfo], background: [PaneInfo] = []) {
         let wanted = Set(panes.map(\.blockID))
-        for (id, card) in cards where !wanted.contains(id) {
+        let keep = wanted.union(background.map(\.blockID))
+        shownIDs = wanted
+        for (id, card) in cards where !keep.contains(id) {
             cards[id] = nil
             card.removeFromSuperview()
             card.terminal.paneID = nil
             controller?.closePane(id)  // the view returns to the pool in onFinished
         }
-        for pane in panes where cards[pane.blockID] == nil && pane.isTerminal {
+        for pane in panes + background where cards[pane.blockID] == nil && pane.isTerminal {
             guard let terminal = takeTerminal() else { continue }
             let card = PaneCardView(terminal: terminal)
             card.palette = palette
@@ -116,7 +124,12 @@ final class PanesView: NSView {
             }, onFinished: {
                 DispatchQueue.main.async { MainActor.assumeIsolated { PanesView.recycle(sink) } }
             })
-            terminal.setVisible(visible)
+        }
+        backgroundOrder = background.filter { !wanted.contains($0.blockID) }
+        for (id, card) in cards {
+            let shown = wanted.contains(id)
+            if card.isHidden == shown { card.isHidden = !shown }
+            card.terminal.setVisible(visible && shown)
         }
         for pane in panes {
             guard let card = cards[pane.blockID] else { continue }
@@ -177,8 +190,9 @@ final class PanesView: NSView {
 
     func setVisible(_ visible: Bool) {
         self.visible = visible
-        for terminal in allTerminals {
-            terminal.setVisible(visible)
+        for (id, card) in cards {
+            let terminal = card.terminal
+            terminal.setVisible(visible && shownIDs.contains(id))
             terminal.setWindowFocused(visible && terminal === focusedTerminal)
         }
     }
@@ -199,7 +213,7 @@ final class PanesView: NSView {
 
     override func layout() {
         super.layout()
-        for pane in order { cards[pane.blockID]?.frame = frame(for: pane.rect, floating: pane.isFloating) }
+        for pane in order + backgroundOrder { cards[pane.blockID]?.frame = frame(for: pane.rect, floating: pane.isFloating) }
         for divider in dividers {
             let s = divider.split
             let area = NSRect(x: s.rect.x * bounds.width, y: s.rect.y * bounds.height,

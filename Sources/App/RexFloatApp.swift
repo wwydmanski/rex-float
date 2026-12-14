@@ -307,6 +307,26 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             }
         }
         if let label = DebugDriver.value(after: "--bench-switch") { benchSwitch(toRemoteLabel: label) }
+        if args.contains("--bench-tabs") {
+            // dev: switch between the first two tabs a few times; time until the shown panes have content.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                for round in 0..<6 {
+                    guard model.tabs.count >= 2, let controller else { print("bench-tabs: need 2 tabs"); break }
+                    let target = model.tabs[(round + 1) % 2].windowID
+                    let t0 = Date()
+                    controller.focusTab(target)
+                    while Date().timeIntervalSince(t0) < 5 {
+                        if model.tabs.first(where: \.isActive)?.windowID == target, container.panes.shownReady { break }
+                        try? await Task.sleep(nanoseconds: 2_000_000)
+                    }
+                    print(String(format: "bench-tabs: switch %d %.0f ms", round, Date().timeIntervalSince(t0) * 1000))
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                }
+                fflush(stdout)
+                NSApp.terminate(nil)
+            }
+        }
         if args.contains("--switcher") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in MainActor.assumeIsolated { openSwitcher() } }
         }
@@ -557,7 +577,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         if slot === activeSlot {
             apply(model)
         } else {
-            slot.panes.apply(panes: model.panes, splits: model.splits)  // keep its streams in step while hidden
+            slot.panes.apply(panes: model.panes, splits: model.splits, background: model.background)  // keep its streams in step while hidden
         }
     }
 
@@ -614,7 +634,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
     func apply(_ model: SessionViewModel) {
         self.model = model
         container.tabBar.update(model)
-        container.panes.apply(panes: model.panes, splits: model.splits)
+        container.panes.apply(panes: model.panes, splits: model.splits, background: model.background)
         focusModelPane()
         container.switcher.currentSessionID = model.sessionID
         container.switcher.currentHostID = model.hostID

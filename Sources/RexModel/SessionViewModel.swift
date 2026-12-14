@@ -80,6 +80,9 @@ public struct SessionViewModel: Equatable, Sendable {
     /// Panes of the active tab (tiled first, floating on top), and the borders between tiled panes.
     public var panes: [PaneInfo] = []
     public var splits: [SplitInfo] = []
+    /// Panes of the other tabs, laid out in their own tab: kept streaming while hidden so a tab switch
+    /// only shows them (on a remote host, opening streams anew took several round trips).
+    public var background: [PaneInfo] = []
     public static let empty = SessionViewModel(sessionID: "", sessionLabel: "", hostLabel: nil, tabs: [])
 }
 
@@ -139,9 +142,14 @@ enum ViewModelBuilder {
         var model = SessionViewModel(sessionID: view["session_id"] as? String ?? "",
                                      sessionLabel: view["label"] as? String ?? "", hostLabel: nil, tabs: tabs)
         let windows = view["windows"] as? [[String: Any]] ?? []
-        if let window = windows.first(where: { $0["window_id"] as? String == active }) ?? windows.first {
+        let shown = windows.first(where: { $0["window_id"] as? String == active }) ?? windows.first
+        if let window = shown {
             (model.panes, model.splits) = panes(of: window, titles: titles, foreground: foreground, cwds: cwds,
                                                 shells: shells, status: status)
+        }
+        for window in windows where window["window_id"] as? String != shown?["window_id"] as? String {
+            model.background += panes(of: window, titles: titles, foreground: foreground, cwds: cwds,
+                                      shells: shells, status: status).0
         }
         return model
     }
