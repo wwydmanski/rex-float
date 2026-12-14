@@ -28,7 +28,10 @@ public struct HostGroup: Equatable, Sendable {
     public var title: String { host?.label ?? "This Mac" }
 }
 
-public enum TunnelError: Error { case failed(String) }
+public enum TunnelError: Error, CustomStringConvertible {
+    case failed(String)
+    public var description: String { if case .failed(let reason) = self { return reason }; return "failed" }
+}
 
 /// Reaches a remote Rex through `ssh -L <local unix socket>:<remote unix socket>`, the way Rex's
 /// own CLI does (same flags, user's ssh config and keys, BatchMode so it never prompts).
@@ -77,7 +80,9 @@ public final class HostTunnels: @unchecked Sendable {
                                                 attributes: [.posixPermissions: 0o700])
         var hash: UInt64 = 5381
         for b in destination.utf8 { hash = hash &* 33 &+ UInt64(b) }
-        let local = directory.appending(path: String(hash, radix: 16) + ".sock").path
+        // Per process: two Rex Float instances (or a test run) must not replace each other's socket.
+        let local = directory.appending(path: String(hash, radix: 16) + "-\(getpid()).sock").path
+        removeStaleSockets()
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
@@ -93,13 +98,20 @@ public final class HostTunnels: @unchecked Sendable {
         let hold = Pipe()
         process.standardInput = hold
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        // ssh's own messages (e.g. "Permission denied (publickey)"), shown when the tunnel fails. The
+        // remote `cat` prints nothing, so no terminal content can reach this pipe.
+        let errors = Pipe()
+        process.standardError = errors
         try? FileManager.default.removeItem(atPath: local)
         do { try process.run() } catch { throw TunnelError.failed("ssh could not start") }
+        try? errors.fileHandleForWriting.close()  // reads end once ssh exits
 
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
-            if !process.isRunning { throw TunnelError.failed("ssh exited (\(process.terminationStatus))") }
+            if !process.isRunning {
+                let text = String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self)
+                throw TunnelError.failed(Self.lastLine(text) ?? "ssh exited (\(process.terminationStatus))")
+            }
             if FileManager.default.fileExists(atPath: local) {
                 lock.lock(); processes[destination] = process; sockets[destination] = local; holds[destination] = hold; lock.unlock()
                 return local
@@ -107,7 +119,33 @@ public final class HostTunnels: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.05)
         }
         process.terminate()
-        throw TunnelError.failed("timed out")
+        throw TunnelError.failed("ssh timed out")
+    }
+
+    static func lastLine(_ text: String) -> String? {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty && !$0.hasPrefix("Pseudo-terminal") && !$0.hasPrefix("Connection to") }
+            .map { String($0.prefix(160)) }
+    }
+
+    /// Sockets left by instances that are gone (their pid is in the name).
+    private func removeStaleSockets() {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in names where name.hasSuffix(".sock") {
+            guard let dash = name.lastIndex(of: "-"),
+                  let pid = Int32(name[name.index(after: dash)...].dropLast(".sock".count)), pid != getpid() else { continue }
+            if kill(pid, 0) != 0 && errno == ESRCH { try? FileManager.default.removeItem(atPath: directory.appending(path: name).path) }
+        }
+    }
+
+    /// The tunnel answered nothing: drop it (the remote socket path stays remembered) so the next call opens a new one.
+    public func reset(_ destination: String) {
+        lock.lock()
+        let p = processes.removeValue(forKey: destination); let socket = sockets.removeValue(forKey: destination)
+        holds[destination] = nil
+        lock.unlock()
+        p?.terminate()
+        if let socket { try? FileManager.default.removeItem(atPath: socket) }
     }
 
     private var remoteCacheURL: URL { directory.deletingLastPathComponent().appending(path: "remote-sockets.json") }
@@ -153,15 +191,19 @@ public final class HostTunnels: @unchecked Sendable {
         // sh -c so that it works whatever the remote login shell is (fish, for one).
         process.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", destination,
                              "sh -c 'printf %s \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rex/server.sock\"'"]
-        let out = Pipe()
+        let out = Pipe(), errors = Pipe()
         process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
+        process.standardError = errors
         process.standardInput = FileHandle.nullDevice
         do { try process.run() } catch { throw TunnelError.failed("ssh could not start") }
+        try? errors.fileHandleForWriting.close()
+        try? out.fileHandleForWriting.close()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0, let path = String(data: data, encoding: .utf8),
-              path.hasPrefix("/") else { throw TunnelError.failed("host unreachable") }
+        guard process.terminationStatus == 0, let path = String(data: data, encoding: .utf8), path.hasPrefix("/") else {
+            let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            throw TunnelError.failed(Self.lastLine(text) ?? "host unreachable (ssh exit \(process.terminationStatus))")
+        }
         return path
     }
 

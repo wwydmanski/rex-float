@@ -198,7 +198,7 @@ public final class SessionController: @unchecked Sendable, PaneHost {
                 lock.lock()
                 if mayFallBack { forcedHost = nil; forcedSessionID = nil }
                 lock.unlock()
-                throw TunnelError.failed("host unreachable")
+                throw error
             }
         }
         lock.lock(); socketPath = path; currentHost = host; lock.unlock()
@@ -212,7 +212,8 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         }
         client.onEvent = { [weak self] event in self?.handleEvent(event) }
         do { _ = try client.connect() } catch {
-            if let host { HostTunnels.shared.reportFailure(host.destination) }
+            // A stale tunnel (its far end gone) never recovers by itself: open a new one next time.
+            if let host { HostTunnels.shared.reset(host.destination); HostTunnels.shared.reportFailure(host.destination) }
             throw error
         }
         if let host { HostTunnels.shared.reportSuccess(host.destination) }
@@ -720,8 +721,11 @@ public final class SessionController: @unchecked Sendable, PaneHost {
                                     cont.resume(returning: HostGroup(host: host, sessions: summaries(reply, host: host), error: nil))
                                     return
                                 } catch {
+                                    // The tunnel may be stale (its far end gone): the second try opens a new one.
+                                    HostTunnels.shared.reset(host.destination)
                                     if attempt == 1 {
-                                        cont.resume(returning: HostGroup(host: host, sessions: [], error: "unreachable"))
+                                        let reason = (error as? TunnelError)?.description ?? "Rex on the host did not answer"
+                                        cont.resume(returning: HostGroup(host: host, sessions: [], error: reason))
                                     }
                                 }
                             }

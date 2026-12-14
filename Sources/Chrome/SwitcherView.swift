@@ -37,8 +37,10 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
         case newSession
         case addHost
         case hint(String)
+        /// A host that could not be reached: the reason, and choosing it tries again.
+        case retry(String)
         var selectable: Bool {
-            switch self { case .session, .create, .newSession, .addHost: return true; default: return false }
+            switch self { case .session, .create, .newSession, .addHost, .retry: return true; default: return false }
         }
         var height: CGFloat {
             switch self { case .separator: return 9; case .header: return 30; case .hint: return 24; default: return 31 }
@@ -107,11 +109,16 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
         field.stringValue = ""
         selected = -1
         userMoved = false
-        // Show what was known last time at once; the refresh below replaces it.
-        groups = groups.map { var g = $0; g.loading = true; return g }
-        rebuild()
+        // Show what was known last time at once; the refresh replaces it.
         isHidden = false
         window?.makeFirstResponder(field)
+        reload()
+    }
+
+    /// Lists every host again (on open, and from a host's Retry row).
+    private func reload() {
+        groups = groups.map { var g = $0; g.loading = true; if g.error != nil { g.error = nil; g.sessions = [] }; return g }
+        rebuild()
         delegate?.switcherLoad { [weak self] group in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -157,7 +164,7 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
                 shortcut += 1
             }
             if group.loading && group.sessions.isEmpty { items.append(.hint("Connecting…")) }
-            if let error = group.error { items.append(.hint(error)) }
+            if let error = group.error { items.append(.retry(error)) }
             if !query.isEmpty && group.error == nil
                 && !group.sessions.contains(where: { $0.label.caseInsensitiveCompare(query) == .orderedSame }) {
                 items.append(.create(label: query, host: group.host))
@@ -231,6 +238,7 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
         case .create(let label, let host): isHidden = true; delegate?.switcherCreate(label: label, host: host)
         case .newSession: isHidden = true; delegate?.switcherCreate(label: nil, host: nil)
         case .addHost: beginAddHost()
+        case .retry: reload()
         case .header(let group):
             guard group.error == nil else { return }
             isHidden = true; delegate?.switcherCreate(label: nil, host: group.host)
@@ -290,6 +298,10 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
                 case .separator:
                     p.foreground.withAlphaComponent(0.10).setFill()
                     NSRect(x: 8, y: r.midY, width: r.width - 16, height: 1).fill()
+                case .retry(let reason):
+                    SwitcherView.symbol("arrow.clockwise", at: NSRect(x: 6, y: r.midY - 10, width: 22, height: 20), size: 12, color: main, weight: .semibold)
+                    text("Retry", x: 36, size: 14, weight: .medium, color: main, width: 50)
+                    text(reason, x: 92, size: 12, weight: .regular, color: dim)
                 case .newSession:
                     SwitcherView.symbol("plus.rectangle.on.rectangle", at: NSRect(x: 6, y: r.midY - 10, width: 22, height: 20), size: 13, color: main)
                     text("New Session", x: 36, size: 14, weight: .medium, color: main)
