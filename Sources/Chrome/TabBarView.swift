@@ -149,13 +149,10 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
             let badge = NSRect(x: textX - 2, y: rect.midY - 11, width: 26, height: 22)
             ProgramIcon.draw(program: tab.program, in: badge.insetBy(dx: 6, dy: 4), tint: palette.foreground.withAlphaComponent(0.75))
             textX += 34
-            if let color = indicatorColor(tab.activity) {
-                color.setFill()
-                NSBezierPath(ovalIn: NSRect(x: rect.maxX - 38, y: rect.midY - 4, width: 8, height: 8)).fill()
-            }
             let number = shortcutNumber(index)
             let showClose = hovered == index && number == nil
-            var textRight = rect.maxX - (showClose ? 28 : 10) - (tab.activity == .idle ? 0 : 14)
+            // Right edge, from the outside in: ⌘-number or close button, then the activity dot, then the title.
+            var textRight = rect.maxX - (showClose ? 30 : 12)
             if let number {
                 let label = "⌘\(number)" as NSString
                 let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .semibold),
@@ -166,6 +163,11 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
                 NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
                 label.draw(at: NSPoint(x: pill.minX + 5, y: pill.midY - size.height / 2), withAttributes: attrs)
                 textRight = min(textRight, pill.minX - 6)
+            }
+            if let color = indicatorColor(tab.activity) {
+                color.setFill()
+                NSBezierPath(ovalIn: NSRect(x: textRight - 8, y: rect.midY - 4, width: 8, height: 8)).fill()
+                textRight -= 16
             }
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
@@ -204,13 +206,11 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
         }
 
         let session = sessionRect
-        // A selector, not a tab: always outlined, with ⌃⌄ like a pop-up button, then a divider.
-        let chip = NSBezierPath(roundedRect: session.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
-        palette.foreground.withAlphaComponent(hovered == -1 ? 0.08 : 0.03).setFill()
-        chip.fill()
-        palette.foreground.withAlphaComponent(0.14).setStroke()
-        chip.lineWidth = 1
-        chip.stroke()
+        // A selector, not a tab: ⌃⌄ like a pop-up button, then a divider (highlighted only on hover).
+        if hovered == -1 {
+            palette.foreground.withAlphaComponent(0.08).setFill()
+            NSBezierPath(roundedRect: session, xRadius: 14, yRadius: 14).fill()
+        }
         drawSymbol("chevron.up.chevron.down", in: NSRect(x: session.maxX - 24, y: session.midY - 8, width: 16, height: 16),
                    weight: .semibold, size: 9)
         palette.hairline.setFill()
@@ -246,6 +246,7 @@ public final class TabBarView: NSView, NSTextFieldDelegate {
     }
 
     private func indicatorColor(_ activity: Activity) -> NSColor? {
+        if ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_SHOW_DOTS"] == "1" { return palette.done }  // dev: screenshots
         switch activity {
         case .idle: return nil
         case .working: return palette.working
