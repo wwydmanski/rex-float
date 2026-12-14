@@ -12,6 +12,7 @@ final class PaneCardView: NSView {
     var palette = ChromePalette.fallback { didSet { applyPalette() } }
     var focused = false { didSet { if focused != oldValue { applyPalette() } } }
     var floating = false { didSet { applyPalette() } }
+    var searchBar: SearchBarView?
 
     init(terminal: TerminalView) {
         self.terminal = terminal
@@ -31,6 +32,7 @@ final class PaneCardView: NSView {
         layer?.backgroundColor = palette.background.cgColor
         layer?.borderColor = palette.foreground.withAlphaComponent(focused ? 0.22 : 0.10).cgColor
         header.palette = palette
+        searchBar?.palette = palette
     }
 
     override var isFlipped: Bool { true }
@@ -40,6 +42,45 @@ final class PaneCardView: NSView {
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: PaneHeaderView.height)
         terminal.frame = NSRect(x: 0, y: PaneHeaderView.height, width: bounds.width,
                                 height: max(bounds.height - PaneHeaderView.height, 0))
+        if let bar = searchBar {
+            let size = SearchBarView.size
+            let width = min(size.width, max(bounds.width - 16, 0))
+            bar.frame = NSRect(x: bounds.width - width - 8, y: PaneHeaderView.height + 6, width: width, height: size.height)
+        }
+    }
+
+    /// Opens the find bar (or focuses it again), seeded with the terminal's selection.
+    func openSearch() {
+        let bar: SearchBarView
+        if let existing = searchBar {
+            bar = existing
+        } else {
+            bar = SearchBarView()
+            bar.palette = palette
+            bar.onChange = { [weak self] needle in self?.terminal.search(needle) }
+            bar.onNavigate = { [weak self] forward in self?.terminal.searchNext(forward) }
+            bar.onClose = { [weak self] in self?.closeSearch() }
+            terminal.onSearchTotal = { [weak bar] in bar?.update(total: $0) }
+            terminal.onSearchSelected = { [weak bar] in bar?.update(selected: $0) }
+            addSubview(bar)
+            searchBar = bar
+            needsLayout = true
+        }
+        if let selection = terminal.selectedText(), !selection.isEmpty, !selection.contains("\n") {
+            bar.setText(selection)
+        }
+        window?.makeFirstResponder(bar.field)
+        bar.field.currentEditor()?.selectAll(nil)
+    }
+
+    func closeSearch(refocus: Bool = true) {
+        guard let bar = searchBar else { return }
+        terminal.endSearch()
+        terminal.onSearchTotal = nil
+        terminal.onSearchSelected = nil
+        bar.removeFromSuperview()
+        searchBar = nil
+        if refocus { window?.makeFirstResponder(terminal) }
     }
 }
 
@@ -87,6 +128,23 @@ final class PanesView: NSView {
         order.first(where: \.isFocused).flatMap { cards[$0.blockID]?.terminal } ?? order.first.flatMap { cards[$0.blockID]?.terminal }
     }
     var allTerminals: [TerminalView] { cards.values.map(\.terminal) }
+
+    private var focusedCard: PaneCardView? {
+        (order.first(where: \.isFocused) ?? order.first).flatMap { cards[$0.blockID] }
+    }
+    /// ⌘F: the focused pane's find bar.
+    func openSearch() { focusedCard?.openSearch() }
+    /// ⌘G / ⌘⇧G: next or previous match in the focused pane; false when it has no find bar.
+    func searchNext(_ forward: Bool) -> Bool {
+        guard let card = focusedCard, let bar = card.searchBar, !bar.text.isEmpty else { return false }
+        card.terminal.searchNext(forward)
+        return true
+    }
+    /// True while a find bar has the keyboard, so the app does not pull focus back to a terminal.
+    var isSearchFocused: Bool {
+        guard let editor = window?.firstResponder as? NSTextView else { return false }
+        return cards.values.contains { $0.searchBar.map { editor.delegate === $0.field } ?? false }
+    }
     /// dev: the shown panes all have their stream (content) up.
     var shownReady: Bool { !shownIDs.isEmpty && shownIDs.allSatisfy { cards[$0].map { !$0.isHidden && $0.terminal.alphaValue == 1 } ?? false } }
 
@@ -100,6 +158,7 @@ final class PanesView: NSView {
         shownIDs = wanted
         for (id, card) in cards where !keep.contains(id) {
             cards[id] = nil
+            card.closeSearch(refocus: false)
             card.removeFromSuperview()
             card.terminal.paneID = nil
             controller?.closePane(id)  // the view returns to the pool in onFinished

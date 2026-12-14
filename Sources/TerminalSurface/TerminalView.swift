@@ -29,6 +29,9 @@ public final class TerminalView: NSView, NSTextInputClient {
     public var onTitleChange: ((String) -> Void)?
     /// A ⌘-clicked link (URL or file path). Return true when handled; otherwise it opens on this Mac.
     public var onOpenLink: ((String) -> Bool)?
+    /// Find in scrollback (libghostty's search): match count and the selected match, nil when unknown.
+    public var onSearchTotal: ((Int?) -> Void)?
+    public var onSearchSelected: ((Int?) -> Void)?
 
     private var surface: ghostty_surface_t?
     private var markedText = NSMutableAttributedString()
@@ -212,6 +215,32 @@ public final class TerminalView: NSView, NSTextInputClient {
     public func paste() {
         guard let surface, let string = NSPasteboard.general.string(forType: .string), !string.isEmpty else { return }
         string.withCString { ghostty_surface_paste_text(surface, $0, UInt(strlen($0))) }
+    }
+
+    /// Searches the screen and scrollback for `needle`; an empty needle clears the highlights.
+    public func search(_ needle: String) {
+        _ = perform(binding: needle.isEmpty ? "end_search" : "search:" + needle)
+    }
+
+    public func searchNext(_ forward: Bool) {
+        _ = perform(binding: forward ? "navigate_search:next" : "navigate_search:previous")
+    }
+
+    public func endSearch() { _ = perform(binding: "end_search") }
+
+    /// The selected text, for seeding the search field.
+    public func selectedText() -> String? {
+        guard let surface, ghostty_surface_has_selection(surface) else { return nil }
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_selection(surface, &text), let bytes = text.text else { return nil }
+        defer { ghostty_surface_free_text(surface, &text) }
+        return String(decoding: UnsafeBufferPointer(start: UnsafeRawPointer(bytes).assumingMemoryBound(to: UInt8.self),
+                                                    count: Int(text.text_len)), as: UTF8.self)
+    }
+
+    private func perform(binding action: String) -> Bool {
+        guard let surface else { return false }
+        return action.withCString { ghostty_surface_binding_action(surface, $0, UInt(strlen($0))) }
     }
 
     private func selectAll() {
@@ -452,6 +481,16 @@ public final class TerminalView: NSView, NSTextInputClient {
             return true
         case GHOSTTY_ACTION_RING_BELL:
             NSSound.beep()
+            return true
+        case GHOSTTY_ACTION_SEARCH_TOTAL:
+            let total = action.action.search_total.total
+            DispatchQueue.main.async { [weak self] in self?.onSearchTotal?(total < 0 ? nil : Int(total)) }
+            return true
+        case GHOSTTY_ACTION_SEARCH_SELECTED:
+            let selected = action.action.search_selected.selected
+            DispatchQueue.main.async { [weak self] in self?.onSearchSelected?(selected < 0 ? nil : Int(selected)) }
+            return true
+        case GHOSTTY_ACTION_START_SEARCH, GHOSTTY_ACTION_END_SEARCH:
             return true
         case GHOSTTY_ACTION_RENDER, GHOSTTY_ACTION_CELL_SIZE, GHOSTTY_ACTION_SCROLLBAR, GHOSTTY_ACTION_RENDERER_HEALTH,
              GHOSTTY_ACTION_COLOR_CHANGE, GHOSTTY_ACTION_MOUSE_OVER_LINK, GHOSTTY_ACTION_SELECTION_CHANGED:

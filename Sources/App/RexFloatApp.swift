@@ -341,6 +341,31 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 MainActor.assumeIsolated { openSwitcher(); container.switcher.debugAddHost(text) }
             }
         }
+        if let needle = DebugDriver.value(after: "--search-test") {
+            // dev: ⌘F as a real key press, type the needle, Return to the next match; prints only the counter.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+                MainActor.assumeIsolated {
+                    let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                             windowNumber: panel.windowNumber, context: nil, characters: "f",
+                                             charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3)!
+                    print("search-test: ⌘F handled", panel.performKeyEquivalent(with: e))
+                    guard let bar = container.panes.subviews.compactMap({ ($0 as? PaneCardView)?.searchBar }).first else {
+                        print("search-test: no bar"); return
+                    }
+                    print("search-test: field focused", container.panes.isSearchFocused)
+                    bar.setText(needle)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+                        MainActor.assumeIsolated {
+                            print("search-test: after typing", bar.debugCount)
+                            _ = container.panes.searchNext(true)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                MainActor.assumeIsolated { print("search-test: after next", bar.debugCount); fflush(stdout) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if args.contains("--bench-tabs") {
             // dev: switch between the first two tabs a few times; time until the shown panes have content.
             Task { @MainActor in
@@ -377,7 +402,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             }
         }
         if let path = DebugDriver.value(after: "--screenshot") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + (args.contains("--switcher") || args.contains("--activity") || args.contains("--add-host-test") ? 9.0 : (args.contains("--split") ? 6.0 : 4.0))) { [self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (args.contains("--switcher") || args.contains("--activity") || args.contains("--add-host-test") ? 9.0 : (args.contains("--split") || args.contains("--search-test") ? 6.0 : 4.0))) { [self] in
                 MainActor.assumeIsolated {
                     let ok = DebugDriver.screenshot(of: panel, to: path)
                     print(ok ? "screenshot saved" : "screenshot failed")
@@ -766,6 +791,8 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             case "]": controller?.focusNextPane(); return true
             case "k": openSwitcher(); return true
             case ",": openSettings(); return true
+            case "f": container.panes.openSearch(); return true
+            case "g": return container.panes.searchNext(true)
             case "n": switcherCreate(label: nil, host: nil); return true
             case "1", "2", "3", "4", "5", "6", "7", "8", "9":
                 guard let number = Int(key), !model.tabs.isEmpty else { return true }
@@ -787,6 +814,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         if flags == [.command, .shift] {
             switch Int(event.keyCode) {
             case kVK_ANSI_D: if let block = focusedBlock { controller?.split(block, .down) }; return true
+            case kVK_ANSI_G: return container.panes.searchNext(false)
             case kVK_Return: if let block = focusedBlock { controller?.toggleZoom(block) }; return true
             case kVK_ANSI_W: if let active = model.tabs.first(where: \.isActive) { controller?.closeTab(active.windowID) }; return true
             case kVK_ANSI_RightBracket: controller?.focusNextTab(); return true
@@ -819,6 +847,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
     /// Keyboard goes to the pane the server says is focused, unless a popover is typing.
     private func focusModelPane() {
         guard panel.isKeyWindow || panel.isVisible, container.switcher.isHidden, container.activity.isHidden,
+              !container.panes.isSearchFocused,
               let terminal = container.panes.focusedTerminal else { return }
         if panel.firstResponder !== terminal { focusTerminal() }
         for t in container.panes.allTerminals { t.setWindowFocused(panel.isVisible && t === terminal) }
