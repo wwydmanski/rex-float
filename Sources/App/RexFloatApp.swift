@@ -127,6 +127,8 @@ final class ContainerView: NSView {
 final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, SwitcherDelegate, ActivityDelegate {
     private var panel: FloatPanel!
     private var slots: [SessionSlot] = []
+    /// Slots whose session is being destroyed (its last tab closed).
+    private var closingSlots: [SessionSlot] = []
     private var activeSlot: SessionSlot?
     private var controller: SessionController? { activeSlot?.controller }
     private var baseSettings = SessionSettings()
@@ -540,7 +542,13 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
     }
 
     func slot(_ slot: SessionSlot, changedModel model: SessionViewModel) {
+        let lostLastTab = !slot.model.tabs.isEmpty && model.tabs.isEmpty
+            && !model.sessionID.isEmpty && model.sessionID == slot.model.sessionID
         slot.model = model
+        if lostLastTab {
+            closeEmptySession(slot)
+            return
+        }
         // Two slots that ended up on the same session (one fell back): keep one.
         if let key = slot.key, let twin = slots.first(where: { $0 !== slot && $0.key == key }) {
             drop(twin === activeSlot ? slot : twin)
@@ -550,6 +558,38 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             apply(model)
         } else {
             slot.panes.apply(panes: model.panes, splits: model.splits)  // keep its streams in step while hidden
+        }
+    }
+
+    /// The last tab of a session closed (⌘W, its ✕, or its shell exited): like Rex.app, the session goes
+    /// too. The panel moves to the most recently used other session (cached, else listed, else a new one).
+    private func closeEmptySession(_ slot: SessionSlot) {
+        guard !closingSlots.contains(where: { $0 === slot }) else { return }
+        closingSlots.append(slot)
+        let sessionID = slot.model.sessionID
+        Task { @MainActor in
+            if slot === activeSlot {
+                if let next = slots.filter({ s in s !== slot && !closingSlots.contains(where: { $0 === s }) }).max(by: { $0.lastUsed < $1.lastUsed }) {
+                    activate(next)
+                } else {
+                    final class Found: @unchecked Sendable { let lock = NSLock(); var local: SessionSummary?; var remote: SessionSummary? }
+                    let found = Found()
+                    await slot.controller.listSessions { group in
+                        found.lock.lock(); defer { found.lock.unlock() }
+                        guard let s = group.sessions.first(where: { $0.id != sessionID }) else { return }
+                        if group.host == nil { found.local = found.local ?? s } else { found.remote = found.remote ?? s }
+                    }
+                    found.lock.lock(); let other = found.local ?? found.remote; found.lock.unlock()
+                    if let other {
+                        openSession(id: other.id, host: other.host)
+                    } else if let id = await slot.controller.createSession(label: "session-" + String(UUID().uuidString.prefix(4)).lowercased()) {
+                        openSession(id: id, host: nil)
+                    }
+                }
+            }
+            await slot.controller.destroySession()
+            closingSlots.removeAll { $0 === slot }
+            if slot !== activeSlot { drop(slot) }
         }
     }
 

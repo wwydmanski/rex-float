@@ -483,6 +483,12 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         c.call(method, payload)
     }
 
+    /// Destroys the shown session on its server (after its last tab closed). The controller should be stopped next.
+    public func destroySession() async {
+        guard let c = currentControl(), let sid = currentSession() else { return }
+        _ = try? await c.request("session.destroy", ["session_id": sid])
+    }
+
     public func newTab(near blockID: String? = nil) {
         act("session.new_window", ["layout": shellLayout(near: blockID), "focus": true])
     }
