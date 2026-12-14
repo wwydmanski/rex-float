@@ -225,3 +225,32 @@ public struct ActivityItem: Equatable, Sendable {
     public let app: String?
     public let updatedAt: Date?
 }
+
+/// The user's order of remote hosts (Rex keeps no order). The app loads and saves it; every list
+/// of hosts is sorted by it, hosts it does not name last, in the server's order.
+public final class HostOrder: @unchecked Sendable {
+    public static let shared = HostOrder()
+    private let lock = NSLock()
+    private var _ids: [String] = []
+    public var ids: [String] {
+        get { lock.lock(); defer { lock.unlock() }; return _ids }
+        set { lock.lock(); _ids = newValue; lock.unlock() }
+    }
+    public func sorted<T>(_ items: [T], id: (T) -> String?) -> [T] {
+        let ids = self.ids
+        func rank(_ item: T) -> Int { id(item).flatMap { ids.firstIndex(of: $0) } ?? Int.max }
+        return items.enumerated().sorted { a, b in
+            let (ra, rb) = (rank(a.element), rank(b.element))
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
+    }
+}
+
+/// One entry of Rex's host list, for the Settings window.
+public struct HostRecord: Sendable, Equatable {
+    public let id: String
+    public var label: String
+    public var endpoint: String
+    /// Set for a host declared in the server's init.lua (removing it only hides it).
+    public let source: String?
+}

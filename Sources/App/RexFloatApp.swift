@@ -176,6 +176,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         baseSettings = settings
         settings.sessionLabel = config.session
         let stored = State.load()
+        HostOrder.shared.ids = stored.hostOrder ?? []
         settings.preferredSessionID = stored.lastSessionID
         settings.preferredHost = stored.lastHost
 
@@ -339,6 +340,47 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         if let text = DebugDriver.value(after: "--add-host-test") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
                 MainActor.assumeIsolated { openSwitcher(); container.switcher.debugAddHost(text) }
+            }
+        }
+        if let path = DebugDriver.value(after: "--hosts-test") {
+            // dev, against a throwaway Rex server only: add three fake hosts, reorder, rename, remove, screenshot.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let controller else { print("hosts-test: no controller"); return }
+                for name in ["alpha", "beta", "gamma"] { _ = await controller.addHost(destination: "nobody@\(name).invalid") }
+                openSettings()
+                guard let settings = settingsWindow, let window = settings.window else { return }
+                let hosts = settings.hosts
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                print("hosts-test: rows", hosts.debugRows)
+                hosts.debugMove(from: 0, to: 2)
+                print("hosts-test: after move", hosts.debugRows, "stored", State.load().hostOrder?.count ?? 0)
+                print("hosts-test: edit", await hosts.debugEdit(row: 0, label: "beta-renamed") ?? "ok")
+                print("hosts-test: edit dup", await hosts.debugEdit(row: 1, label: "BETA-renamed") ?? "ok")
+                hosts.reload()
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                print("hosts-test: after edit", hosts.debugRows)
+                if let records = await controller.hostRecords(), let gamma = records.first(where: { $0.label.hasPrefix("gamma") }) {
+                    print("hosts-test: remove gamma", await controller.removeHost(id: gamma.id))
+                }
+                hosts.reload()
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                print("hosts-test: after remove", hosts.debugRows)
+                print("hosts-test: screenshot", DebugDriver.screenshot(of: window, to: path))
+                // The switcher follows the same order; a header drag changes it.
+                settings.close()
+                panel.show()
+                openSwitcher()
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                print("hosts-test: switcher", container.switcher.debugGroupTitles)
+                if let records = await controller.hostRecords(), records.count >= 2 {
+                    container.switcher.debugDragHost(records[1].id, onto: records[0].id)
+                }
+                print("hosts-test: switcher after drag", container.switcher.debugGroupTitles,
+                      "settings order", (await controller.hostRecords() ?? []).map(\.label))
+                print("hosts-test: switcher screenshot", DebugDriver.screenshot(of: panel, to: path + ".switcher.png"))
+                fflush(stdout)
+                NSApp.terminate(nil)
             }
         }
         if let needle = DebugDriver.value(after: "--search-test") {
@@ -525,6 +567,20 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 toggleItem?.title = "Toggle Panel (\(ShortcutText.display(spec)))"
                 return "Saved. \(ShortcutText.display(spec)) now shows and hides the panel."
             }
+            let hosts = window.hosts
+            hosts.load = { [weak self] in await self?.controller?.hostRecords() }
+            hosts.edit = { [weak self] id, label, endpoint in
+                guard let controller = self?.controller else { return "Not connected to Rex." }
+                return await controller.editHost(id: id, label: label, endpoint: endpoint)
+            }
+            hosts.remove = { [weak self] id in await self?.controller?.removeHost(id: id) ?? false }
+            hosts.add = { [weak self] text, update in self?.switcherAddHost(destination: text, update: update) }
+            hosts.install = { [weak self] endpoint, update in self?.switcherInstallHost(endpoint: endpoint, update: update) }
+            hosts.orderChanged = { ids in
+                HostOrder.shared.ids = ids
+                State.save(hostOrder: ids)
+            }
+            hosts.listChanged = { [weak self] in self?.container.switcher.hostsChanged() }
             settingsWindow = window
         }
         panel.hide()
@@ -938,6 +994,11 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
     func switcherDismiss() {
         preload()  // new sessions may have appeared
         focusTerminal()
+    }
+
+    func switcherReorderHosts(_ ids: [String]) {
+        State.save(hostOrder: ids)
+        settingsWindow?.reloadHosts()
     }
 
     func switcherLoad(onGroup: @escaping @Sendable (HostGroup) -> Void) {

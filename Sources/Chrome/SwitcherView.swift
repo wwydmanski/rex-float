@@ -11,6 +11,8 @@ public protocol SwitcherDelegate: AnyObject {
     func switcherDismiss()
     /// Calls `onGroup` for This Mac first, then for each remote host as it answers.
     func switcherLoad(onGroup: @escaping @Sendable (HostGroup) -> Void)
+    /// A host header was dragged to a new place: the remote hosts' IDs in their new order.
+    func switcherReorderHosts(_ ids: [String])
 }
 
 /// Session switcher (F9, ⌘K), drawn like Rex.app's popover: filter field, sessions grouped by host
@@ -147,6 +149,44 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// The host list changed elsewhere (Settings): forget the cached remote groups.
+    public func hostsChanged() { groups.removeAll { $0.host != nil } }
+
+    /// This Mac first, then the remote hosts in the user's order.
+    private func sortGroups() {
+        groups = groups.filter { $0.host == nil } + HostOrder.shared.sorted(groups.filter { $0.host != nil }, id: { $0.host?.id })
+    }
+
+    /// Moves the dragged host to where `target` is now; true when the order changed.
+    fileprivate func moveHost(_ id: String, to target: String) -> Bool {
+        var remote = groups.compactMap { $0.host?.id }
+        guard id != target, let from = remote.firstIndex(of: id), let to = remote.firstIndex(of: target) else { return false }
+        remote.remove(at: from)
+        remote.insert(id, at: to)
+        HostOrder.shared.ids = remote
+        rebuild()
+        return true
+    }
+
+    /// dev: what a drag of one host header onto another does.
+    public func debugDragHost(_ id: String, onto target: String) { if moveHost(id, to: target) { hostReorderEnded() } }
+    /// dev: the group titles in display order.
+    public var debugGroupTitles: [String] { groups.map(\.title) }
+
+    fileprivate func hostReorderEnded() {
+        delegate?.switcherReorderHosts(groups.compactMap { $0.host?.id })
+    }
+
+    /// The group a row belongs to (the nearest header above it).
+    fileprivate func group(atRow index: Int) -> HostGroup? {
+        guard rows.indices.contains(index) else { return nil }
+        for i in stride(from: index, through: 0, by: -1) {
+            if case .header(let g) = rows[i] { return g }
+            if case .separator = rows[i] { return nil }
+        }
+        return nil
+    }
+
     public func dismiss() {
         guard !isHidden else { return }
         isHidden = true
@@ -171,6 +211,7 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
             superview?.needsLayout = true
             return
         }
+        sortGroups()
         let query = field.stringValue.trimmingCharacters(in: .whitespaces)
         var items: [Row] = []
         var shortcut = 1
@@ -337,6 +378,9 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
                 case .header(let group):
                     SwitcherView.symbol(group.host == nil ? "laptopcomputer" : "globe", at: NSRect(x: 6, y: r.midY - 10, width: 22, height: 20), size: 14, color: dim)
                     text(group.title, x: 36, size: 13, weight: .semibold, color: dim)
+                    if group.host != nil {  // drag the header to reorder the hosts
+                        SwitcherView.symbol("line.3.horizontal", at: NSRect(x: r.maxX - 58, y: r.midY - 10, width: 22, height: 20), size: 11, color: dim.withAlphaComponent(0.6))
+                    }
                     if group.error == nil {
                         SwitcherView.symbol("plus.rectangle.on.rectangle", at: NSRect(x: r.maxX - 32, y: r.midY - 10, width: 22, height: 20), size: 13, color: dim)
                     }
@@ -376,10 +420,40 @@ public final class SwitcherView: NSView, NSTextFieldDelegate {
             }
         }
 
-        override func mouseDown(with event: NSEvent) {
-            guard let owner else { return }
+        /// A remote host's header being dragged to reorder the hosts.
+        private var dragging: (hostID: String, startY: CGFloat, row: Int, moved: Bool)?
+
+        private func row(at event: NSEvent) -> Int? {
             let y = convert(event.locationInWindow, from: nil).y
-            for index in owner.rows.indices where rect(forRow: index).contains(NSPoint(x: 1, y: y)) { owner.choose(index); return }
+            return owner?.rows.indices.first { rect(forRow: $0).contains(NSPoint(x: 1, y: y)) }
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let owner, let index = row(at: event) else { return }
+            if case .header(let group) = owner.rows[index], let id = group.host?.id {
+                dragging = (id, convert(event.locationInWindow, from: nil).y, index, false)
+                return
+            }
+            owner.choose(index)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let owner, var drag = dragging else { return }
+            let y = convert(event.locationInWindow, from: nil).y
+            if !drag.moved && abs(y - drag.startY) < 4 { return }
+            drag.moved = true
+            dragging = drag
+            NSCursor.closedHand.set()
+            if let index = row(at: event), let target = owner.group(atRow: index)?.host?.id {
+                _ = owner.moveHost(drag.hostID, to: target)
+            }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let owner, let drag = dragging else { return }
+            dragging = nil
+            NSCursor.arrow.set()
+            if drag.moved { owner.hostReorderEnded() } else { owner.choose(drag.row) }
         }
     }
 }

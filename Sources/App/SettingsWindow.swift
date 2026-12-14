@@ -33,7 +33,8 @@ enum ShortcutText {
     }
 }
 
-/// Rex Float's own settings (⌘, or Settings… in the menu bar menu): the shortcut that shows the panel.
+/// Rex Float's own settings (⌘, or Settings… in the menu bar menu): the shortcut that shows the panel,
+/// and the remote hosts (order, names, addresses, adding and removing).
 @MainActor
 final class SettingsWindow: NSWindowController {
     /// Applies a spec; returns an error to show when the shortcut cannot be registered.
@@ -43,12 +44,13 @@ final class SettingsWindow: NSWindowController {
     var current: () -> String = { ShortcutText.defaultSpec }
     var configOverridden: () -> Bool = { false }
 
+    let hosts = HostsSettingsView()
     private let recorder = NSButton(title: "", target: nil, action: nil)
     private let message = NSTextField(labelWithString: "")
     private var monitor: Any?
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 110),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 370),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Rex Float Settings"
         window.isReleasedWhenClosed = false
@@ -68,7 +70,9 @@ final class SettingsWindow: NSWindowController {
         let row = NSStackView(views: [label, recorder, reset])
         row.spacing = 10
         recorder.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
-        let stack = NSStackView(views: [row, message])
+        let line = NSBox()
+        line.boxType = .separator
+        let stack = NSStackView(views: [row, message, line, hosts])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -77,9 +81,12 @@ final class SettingsWindow: NSWindowController {
         if let content = window.contentView {
             NSLayoutConstraint.activate([
                 stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-                stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -20),
                 stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
-                message.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+                stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+                stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -20),
+                message.widthAnchor.constraint(lessThanOrEqualToConstant: 480),
+                line.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                hosts.widthAnchor.constraint(equalTo: stack.widthAnchor),
             ])
         }
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
@@ -89,8 +96,11 @@ final class SettingsWindow: NSWindowController {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func reloadHosts() { hosts.reload() }
+
     func present() {
         refresh(note: nil)
+        hosts.reload()
         NSApp.activate(ignoringOtherApps: true)
         window?.center()
         window?.makeKeyAndOrderFront(nil)

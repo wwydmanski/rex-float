@@ -698,11 +698,7 @@ public final class SessionController: @unchecked Sendable, PaneHost {
             }
         }
         onGroup(HostGroup(host: nil, sessions: summaries(reply, host: nil), error: nil))
-        let hosts = ((try? await local.request("hosts.list"))?["hosts"] as? [JSON] ?? []).compactMap { h -> RemoteHost? in
-            guard let id = h["id"] as? String, let label = h["label"] as? String,
-                  let endpoint = (h["endpoints"] as? [String])?.first else { return nil }
-            return RemoteHost(id: id, label: label, destination: endpoint)
-        }
+        let hosts = HostOrder.shared.sorted(Self.remoteHosts(await Self.rawHosts(local)), id: \.id)
         for host in hosts { onGroup(HostGroup(host: host, sessions: [], error: nil, loading: true)) }
         await withTaskGroup(of: Void.self) { group in
             for host in hosts {
@@ -743,11 +739,7 @@ public final class SessionController: @unchecked Sendable, PaneHost {
     public func listActivity(onItems: @escaping @Sendable (RemoteHost?, [ActivityItem]) -> Void) async {
         guard let local = localControl() else { return }
         onItems(nil, await Self.activity(on: local, host: nil))
-        let hosts = ((try? await local.request("hosts.list"))?["hosts"] as? [JSON] ?? []).compactMap { h -> RemoteHost? in
-            guard let id = h["id"] as? String, let label = h["label"] as? String,
-                  let endpoint = (h["endpoints"] as? [String])?.first else { return nil }
-            return RemoteHost(id: id, label: label, destination: endpoint)
-        }
+        let hosts = HostOrder.shared.sorted(Self.remoteHosts(await Self.rawHosts(local)), id: \.id)
         await withTaskGroup(of: Void.self) { group in
             for host in hosts {
                 group.addTask {
@@ -814,6 +806,70 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         lock.unlock()
         c?.close()
         wake.signal()
+    }
+
+    private static func rawHosts(_ client: ControlClient) async -> [JSON] {
+        (try? await client.request("hosts.list"))?["hosts"] as? [JSON] ?? []
+    }
+
+    private static func remoteHosts(_ raw: [JSON]) -> [RemoteHost] {
+        raw.compactMap { h in
+            guard let id = h["id"] as? String, let label = h["label"] as? String,
+                  let endpoint = (h["endpoints"] as? [String])?.first else { return nil }
+            return RemoteHost(id: id, label: label, destination: endpoint)
+        }
+    }
+
+    // MARK: Host list management (Settings)
+
+    /// Rex's host list in the user's order; nil when the local server does not answer.
+    public func hostRecords() async -> [HostRecord]? {
+        guard let local = localControl(), let reply = try? await local.request("hosts.list") else { return nil }
+        let records = (reply["hosts"] as? [JSON] ?? []).compactMap { h -> HostRecord? in
+            guard let id = h["id"] as? String, let label = h["label"] as? String else { return nil }
+            return HostRecord(id: id, label: label, endpoint: (h["endpoints"] as? [String])?.first ?? "",
+                              source: h["source"] as? String)
+        }
+        return HostOrder.shared.sorted(records, id: \.id)
+    }
+
+    /// Renames a host or changes its address. Keeps every other field of the stored host, as Rex asks
+    /// of clients. Returns nil on success, else why it failed.
+    public func editHost(id: String, label: String, endpoint: String) async -> String? {
+        guard let local = localControl() else { return "The local Rex server did not answer." }
+        guard var host = await Self.rawHosts(local).first(where: { $0["id"] as? String == id }) else {
+            return "That host is no longer in the list."
+        }
+        let label = label.trimmingCharacters(in: .whitespaces)
+        var endpoint = endpoint.trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty, label.count <= 64 else { return "A name needs 1 to 64 characters." }
+        guard !endpoint.isEmpty, !endpoint.contains(" ") else { return "Type an address such as user@host." }
+        if !endpoint.contains("://") { endpoint = "ssh://" + endpoint }
+        let previous = (host["endpoints"] as? [String])?.first
+        var endpoints = host["endpoints"] as? [String] ?? []
+        if endpoints.isEmpty { endpoints = [endpoint] } else { endpoints[0] = endpoint }
+        host["label"] = label
+        host["endpoints"] = endpoints
+        host["updated_at"] = nil
+        host["source"] = nil
+        do {
+            _ = try await local.request("hosts.put", ["host": host])
+        } catch ControlError.rejected(_, let message) {
+            return "Rex refused the change: \(message)"
+        } catch {
+            return "Rex did not answer."
+        }
+        if let previous, previous != endpoint { HostTunnels.shared.reset(previous) }
+        return nil
+    }
+
+    /// Takes a host off Rex's host list. Nothing on the host itself changes.
+    public func removeHost(id: String) async -> Bool {
+        guard let local = localControl() else { return false }
+        let destination = Self.remoteHosts(await Self.rawHosts(local)).first(where: { $0.id == id })?.destination
+        guard (try? await local.request("hosts.remove", ["id": id])) != nil else { return false }
+        if let destination { HostTunnels.shared.reset(destination) }
+        return true
     }
 
     /// Adds a host to Rex's own host list (what "Add Remote Host…" does in Rex.app). Returns false on any failure.

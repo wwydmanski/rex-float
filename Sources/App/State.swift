@@ -5,7 +5,7 @@ import RexModel
 /// the panel's frame and the shortcut set in Settings.
 /// `~/.config/rexfloat/state.json`, written by the app, never read by Rex.
 enum State {
-    struct Stored: Codable { var lastSessionID: String?; var lastHost: RemoteHost?; var panelFrame: [Double]?; var hotkey: String? }
+    struct Stored: Codable { var lastSessionID: String?; var lastHost: RemoteHost?; var panelFrame: [Double]?; var hotkey: String?; var hostOrder: [String]? }
 
     private static var url: URL {
         if let override = ProcessInfo.processInfo.environment["REXFLOAT_STATE"], !override.isEmpty {
@@ -37,6 +37,13 @@ enum State {
     static func save(hotkey: String?) {
         var stored = load()
         stored.hotkey = hotkey
+        write(stored)
+    }
+
+    /// The user's order of remote hosts (their IDs), from the switcher or Settings.
+    static func save(hostOrder: [String]) {
+        var stored = load()
+        stored.hostOrder = hostOrder
         write(stored)
     }
 
