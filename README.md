@@ -115,6 +115,7 @@ Releases: `scripts/update-key.sh` once per machine (keeps the signing key in the
 scripts/test-unit.sh                                 # offline protocol checks
 scripts/test-live.sh                                 # against the running Rex server (creates and removes test sessions)
 REXFLOAT_TEST_HOST=<host> scripts/test-live.sh       # also the remote-host checks
+# REXFLOAT_TEST_REFUSED_LOGIN=1 adds a login as a nonexistent user: fail2ban counts it, so not repeatedly
 ```
 
 ## License

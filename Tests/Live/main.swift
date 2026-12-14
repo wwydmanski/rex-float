@@ -190,9 +190,13 @@ if let testHost {
 
 if let testHost, let destination = gs.first(where: { $0.host?.label == testHost })?.host?.destination {
     check(HostSetup.check(destination) == .present, "add host: Rex found on the test host")
-    if case .failed(let reason) = HostSetup.check("ssh://rexfloat-nobody@" + testHost) {
-        check(reason.contains("Login refused") || reason.contains("ssh"), "add host: a refused login is explained")
-    } else { check(false, "add host: a refused login is explained") }
+    // A login as a user that doesn't exist counts as a failed login on the host: fail2ban bans the
+    // address after a few, so this check runs only when asked for.
+    if ProcessInfo.processInfo.environment["REXFLOAT_TEST_REFUSED_LOGIN"] == "1" {
+        if case .failed(let reason) = HostSetup.check("ssh://rexfloat-nobody@" + testHost) {
+            check(reason.contains("Login refused") || reason.contains("ssh"), "add host: a refused login is explained")
+        } else { check(false, "add host: a refused login is explained") }
+    }
     if case .failed = HostSetup.check("ssh://no-such-host.invalid") { check(true, "add host: unknown host fails") }
     else { check(false, "add host: unknown host fails") }
 }
