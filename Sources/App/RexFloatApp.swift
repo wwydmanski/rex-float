@@ -448,6 +448,20 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 }
             }
         }
+        if args.contains("--scale-test") {
+            // dev: breaks the focused pane's layer scale as a display change can, then posts the
+            // screen-parameters notification; prints the scales only.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+                MainActor.assumeIsolated {
+                    guard let view = container.panes.focusedTerminal else { print("scale-test: no pane"); return }
+                    view.layer?.contentsScale = 1
+                    print("scale-test: broken", view.layer?.contentsScale ?? -1)
+                    NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+                    print("scale-test: after notification", view.layer?.contentsScale ?? -1,
+                          "window", panel.backingScaleFactor); fflush(stdout)
+                }
+            }
+        }
         if let mode = DebugDriver.value(after: "--appearance-test") {
             // dev: switch this process (not the system) to light or dark after a moment, as a system change would.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {

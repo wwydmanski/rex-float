@@ -60,6 +60,8 @@ public final class TerminalView: NSView, NSTextInputClient {
         guard surface == nil, let app = GhosttyRuntime.shared.app else { return surface != nil }
         wantsLayer = true
         registerForDraggedTypes([.fileURL, .string])
+        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
         var options = ghostty_surface_config_new()
         options.platform_tag = GHOSTTY_PLATFORM_MACOS
         options.platform.macos.nsview = Unmanaged.passUnretained(self).toOpaque()
@@ -154,14 +156,37 @@ public final class TerminalView: NSView, NSTextInputClient {
 
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        // The layer's contentsScale must follow the window's: libghostty renders at the backing
+        // resolution itself, and a stale contentsScale (after a display or resolution change) makes
+        // Core Animation shrink or blow up the whole picture (Ghostty's macOS app does the same).
+        if let window {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.contentsScale = window.backingScaleFactor
+            CATransaction.commit()
+        }
         guard let surface else { return }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         ghostty_surface_set_content_scale(surface, scale, scale)
-        updateSize()
+        updateSize(force: true)
     }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+                                                   name: NSWindow.didChangeScreenNotification, object: window)
+        }
+        screenChanged()
+    }
+
+    /// A move to another display, or that display's resolution or scaling changed: tell libghostty
+    /// the display (for its vsync) and apply the scale again.
+    @objc private func screenChanged() {
+        if let surface, let number = window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            ghostty_surface_set_display_id(surface, number.uint32Value)
+        }
         viewDidChangeBackingProperties()
     }
 

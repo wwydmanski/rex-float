@@ -3,6 +3,7 @@ import FloatPanel
 import TerminalSurface
 
 /// Developer aids, only active with explicit command line flags:
+///   --scale-test        break the focused pane's layer scale, then post a screen-parameters change
 ///   --drop-test A:B     drop files A and B on the focused pane (a remote pane uploads them)
 ///   --update-button V   show the update button for version V
 ///   --screenshot PATH   after the panel was shown, save a PNG of the panel window and quit
