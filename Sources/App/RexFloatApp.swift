@@ -158,7 +158,32 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         application.setActivationPolicy(.accessory)
         let delegate = RexFloatApp()
         application.delegate = delegate
+        application.mainMenu = editMenu()
         withExtendedLifetime(delegate) { application.run() }
+    }
+
+    /// An accessory app shows no menu bar, but its main menu still carries the key equivalents: without an Edit menu
+    /// ⌘V, ⌘C, ⌘X, ⌘A and ⌘Z never reach text fields (add-host, rename, search). The terminal handles its own first.
+    private static func editMenu() -> NSMenu {
+        let edit = NSMenu(title: "Edit")
+        func item(_ title: String, _ action: String, _ key: String, _ flags: NSEvent.ModifierFlags = .command) {
+            let item = NSMenuItem(title: title, action: Selector(action), keyEquivalent: key)
+            item.keyEquivalentModifierMask = flags
+            edit.addItem(item)
+        }
+        item("Undo", "undo:", "z")
+        item("Redo", "redo:", "z", [.command, .shift])
+        edit.addItem(.separator())
+        item("Cut", "cut:", "x")
+        item("Copy", "copy:", "c")
+        item("Paste", "paste:", "v")
+        item("Select All", "selectAll:", "a")
+        let main = NSMenu()
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        editItem.submenu = edit
+        main.addItem(NSMenuItem(title: "Rex Float", action: nil, keyEquivalent: ""))
+        main.addItem(editItem)
+        return main
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -459,6 +484,60 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                     NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
                     print("scale-test: after notification", view.layer?.contentsScale ?? -1,
                           "window", panel.backingScaleFactor); fflush(stdout)
+                }
+            }
+        }
+        if args.contains("--paste-test") {
+            // dev: ⌘V as a real key event, into a text field and into the focused pane, with a test string put on
+            // the clipboard (the clipboard is restored afterwards); prints only whether each got it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+                MainActor.assumeIsolated {
+                    func say(_ items: Any...) {
+                        FileHandle.standardError.write(Data((items.map { "\($0)" }.joined(separator: " ") + "\n").utf8))
+                    }
+                    say("paste-test: start")
+                    let board = NSPasteboard.general
+                    let saved = (board.pasteboardItems ?? []).map { item in
+                        item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+                    }
+                    board.clearContents(); board.setString("rexfloat-paste-test@host.invalid", forType: .string)
+                    func commandKey(_ c: String, _ code: UInt16, _ window: NSWindow) {
+                        NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                         characters: c, charactersIgnoringModifiers: c,
+                                                         isARepeat: false, keyCode: code)!)
+                    }
+                    let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 300, height: 60),
+                                          styleMask: [.titled], backing: .buffered, defer: false)
+                    window.isReleasedWhenClosed = false
+                    for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                        window.standardWindowButton(button)?.isHidden = true
+                    }
+                    let field = NSTextField(frame: NSRect(x: 10, y: 18, width: 280, height: 24))
+                    window.contentView?.addSubview(field)
+                    NSApp.activate(ignoringOtherApps: true)
+                    window.makeKeyAndOrderFront(nil)
+                    window.makeFirstResponder(field)
+                    say("paste-test: window up")
+                    commandKey("v", 9, window)
+                    say("paste-test: text field got it", field.stringValue == "rexfloat-paste-test@host.invalid")
+                    commandKey("a", 0, window)
+                    commandKey("x", 7, window)
+                    say("paste-test: select all + cut", field.stringValue.isEmpty,
+                          board.string(forType: .string) == "rexfloat-paste-test@host.invalid")
+                    window.close()
+                    if let view = container.panes.focusedTerminal {
+                        panel.makeKeyAndOrderFront(nil)
+                        panel.makeFirstResponder(view)
+                        let before = TerminalView.debugPasteCount
+                        board.clearContents(); board.setString(" ", forType: .string)
+                        commandKey("v", 9, panel)
+                        say("paste-test: pane pastes", TerminalView.debugPasteCount - before)
+                    } else { say("paste-test: no pane") }
+                    board.clearContents()
+                    board.writeObjects(saved.map { pairs in
+                        let item = NSPasteboardItem(); for (type, data) in pairs { item.setData(data, forType: type) }; return item
+                    })
                 }
             }
         }

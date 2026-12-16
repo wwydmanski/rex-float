@@ -55,6 +55,9 @@ final class SettingsWindow: NSWindowController {
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Rex Float Settings"
         window.isReleasedWhenClosed = false
+        // Not minimizable or zoomable: hide those two greyed buttons, keep close.
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
         super.init(window: window)
 
         let label = NSTextField(labelWithString: "Show / hide panel:")

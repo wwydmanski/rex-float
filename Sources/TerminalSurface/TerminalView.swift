@@ -249,7 +249,11 @@ public final class TerminalView: NSView, NSTextInputClient {
         NSPasteboard.general.setString(string, forType: .string)
     }
 
+    /// How many times ⌘V reached paste(); for the --paste-test developer flag only.
+    public nonisolated(unsafe) static var debugPasteCount = 0
+
     public func paste() {
+        Self.debugPasteCount += 1
         guard let surface, let string = NSPasteboard.general.string(forType: .string), !string.isEmpty else { return }
         string.withCString { ghostty_surface_paste_text(surface, $0, UInt(strlen($0))) }
     }
