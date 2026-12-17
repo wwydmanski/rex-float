@@ -62,6 +62,16 @@ public final class SessionController: @unchecked Sendable, PaneHost {
     private var mayFallBack = false
     private var refreshing = false
     private var refreshAgain = false
+    /// Changes shown before the server confirmed them (a tab switch, a move). A view the server sends meanwhile
+    /// can still predate one, so it gets them applied again until it shows them, or until they time out.
+    private var pendingEdits: [PendingEdit] = []
+    private struct PendingEdit {
+        let change: (inout JSON, inout [JSON]) -> Void
+        let confirmed: (JSON) -> Bool
+        let until: Date
+        /// A newer edit with the same kind replaces it (the last tab or pane clicked wins).
+        let kind: String?
+    }
     private var knownBlocks: Set<String> = []
     private var active = false
     private var wake = DispatchSemaphore(value: 0)
@@ -227,6 +237,7 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         let attachedView = reply["view"] as? JSON ?? [:]
         lock.lock()
         lastView = attachedView
+        pendingEdits = []
         titles = [:]; foreground = [:]; shells = [:]; cwds = [:]; status = [:]; knownBlocks = []
         attached = true
         let focus = pendingFocusBlock
@@ -456,7 +467,7 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         lock.lock()
         // Events can overtake each other: never step back to an older view.
         let newer = (view["revision"] as? Int ?? 0) >= (lastView?["revision"] as? Int ?? 0)
-        if newer { lastView = view }
+        if newer { lastView = withPendingEdits(view) }
         lock.unlock()
         guard newer else { return }
         publishModel()
@@ -464,15 +475,37 @@ public final class SessionController: @unchecked Sendable, PaneHost {
     }
 
     /// Shows the result of a tab action at once; the server's answer then confirms or corrects it.
-    private func applyLocally(_ change: (inout JSON, inout [JSON]) -> Void) {
+    /// `confirmed` nil: shown until the next view from the server (a split drag sends many in a row).
+    private func applyLocally(_ change: @escaping (inout JSON, inout [JSON]) -> Void,
+                              confirmed: ((JSON) -> Bool)? = nil, kind: String? = nil) {
         lock.lock()
         guard var view = lastView else { lock.unlock(); return }
         var windows = view["windows"] as? [JSON] ?? []
         change(&view, &windows)
         view["windows"] = windows
         lastView = view
+        let timeout = 1.5
+        if let confirmed {
+            if let kind { pendingEdits.removeAll { $0.kind == kind } }
+            pendingEdits.append(PendingEdit(change: change, confirmed: confirmed, until: Date().addingTimeInterval(timeout), kind: kind))
+        }
         lock.unlock()
         publishModel()
+        guard confirmed != nil else { return }
+        // Refused or lost: after the timeout the server's view is shown as it is.
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout + 0.1) { [weak self] in self?.refreshView() }
+    }
+
+    /// The server's view with the still unconfirmed local changes on top. Call with the lock held.
+    private func withPendingEdits(_ view: JSON) -> JSON {
+        let now = Date()
+        pendingEdits.removeAll { $0.until < now || $0.confirmed(view) }
+        guard !pendingEdits.isEmpty else { return view }
+        var view = view
+        var windows = view["windows"] as? [JSON] ?? []
+        for edit in pendingEdits { edit.change(&view, &windows) }
+        view["windows"] = windows
+        return view
     }
 
     // MARK: Actions (F9–F12)
@@ -506,30 +539,39 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         act("session.new_window", ["layout": shellLayout(near: blockID), "focus": true])
     }
     public func closeTab(_ windowID: String) {
-        applyLocally { view, windows in
+        applyLocally({ view, windows in
             guard let index = windows.firstIndex(where: { $0["window_id"] as? String == windowID }) else { return }
             windows.remove(at: index)
             if view["active_window_id"] as? String == windowID {
                 let next = windows.indices.contains(index) ? index : index - 1
                 view["active_window_id"] = windows.indices.contains(next) ? windows[next]["window_id"] : nil
             }
-        }
+        }, confirmed: { view in
+            !(view["windows"] as? [JSON] ?? []).contains { $0["window_id"] as? String == windowID }
+        })
         act("session.close_window", ["window_id": windowID, "undoable": true])
     }
     public func focusTab(_ windowID: String) {
-        applyLocally { view, windows in
+        applyLocally({ view, windows in
             if windows.contains(where: { $0["window_id"] as? String == windowID }) { view["active_window_id"] = windowID }
-        }
+        }, confirmed: { $0["active_window_id"] as? String == windowID }, kind: "focus")
         act("session.focus_window", ["window_id": windowID])
     }
     /// Reorders tabs: `windowID` goes just before `beforeWindowID`, or to the end.
     public func moveTab(_ windowID: String, before beforeWindowID: String?) {
-        applyLocally { _, windows in
+        let move: (inout JSON, inout [JSON]) -> Void = { _, windows in
             guard let from = windows.firstIndex(where: { $0["window_id"] as? String == windowID }) else { return }
             let window = windows.remove(at: from)
             let to = beforeWindowID.flatMap { id in windows.firstIndex(where: { $0["window_id"] as? String == id }) } ?? windows.count
             windows.insert(window, at: to)
         }
+        applyLocally(move, confirmed: { view in
+            // Confirmed when moving again would change nothing: the server already has this order.
+            let ids = (view["windows"] as? [JSON] ?? []).compactMap { $0["window_id"] as? String }
+            var dummy = view, windows = view["windows"] as? [JSON] ?? []
+            move(&dummy, &windows)
+            return windows.compactMap { $0["window_id"] as? String } == ids
+        })
         var args: JSON = ["window_id": windowID]
         if let beforeWindowID { args["before_window_id"] = beforeWindowID }
         act("session.move_window", args)
@@ -658,7 +700,7 @@ public final class SessionController: @unchecked Sendable, PaneHost {
 
     /// Closes one pane; the last pane of a tab closes the tab (server rule).
     public func closeBlock(_ blockID: String) {
-        applyLocally { view, windows in
+        applyLocally({ view, windows in
             guard let w = windows.firstIndex(where: { Self.blockIDs(in: $0).contains(blockID) }) else { return }
             if Self.blockIDs(in: windows[w]).count > 1 {
                 windows[w] = Self.removing(blockID, from: windows[w])
@@ -670,7 +712,9 @@ public final class SessionController: @unchecked Sendable, PaneHost {
                     view["active_window_id"] = windows.indices.contains(next) ? windows[next]["window_id"] : nil
                 }
             }
-        }
+        }, confirmed: { view in
+            !(view["windows"] as? [JSON] ?? []).contains { Self.blockIDs(in: $0).contains(blockID) }
+        })
         act("block.close", ["block_id": blockID, "undoable": true])
     }
 
@@ -680,11 +724,15 @@ public final class SessionController: @unchecked Sendable, PaneHost {
 
     /// Focus follows a click at once; the server confirms.
     public func focusBlock(_ blockID: String) {
-        applyLocally { view, windows in
+        applyLocally({ view, windows in
             guard let w = windows.firstIndex(where: { Self.blockIDs(in: $0).contains(blockID) }) else { return }
             windows[w]["focused_block_id"] = blockID
             view["active_window_id"] = windows[w]["window_id"]
-        }
+        }, confirmed: { view in
+            let windows = view["windows"] as? [JSON] ?? []
+            guard let window = windows.first(where: { Self.blockIDs(in: $0).contains(blockID) }) else { return true }
+            return window["focused_block_id"] as? String == blockID && view["active_window_id"] as? String == window["window_id"] as? String
+        }, kind: "focus")
         act("session.focus_block", ["block_id": blockID])
     }
 

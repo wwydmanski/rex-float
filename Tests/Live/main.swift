@@ -36,7 +36,14 @@ final class Collector: SessionControllerDelegate, @unchecked Sendable {
     private(set) var output = Data()
     private(set) var messages: [String] = []
     private(set) var model = SessionViewModel.empty
-    func sessionModelChanged(_ m: SessionViewModel) { lock.lock(); model = m; lock.unlock(); syncPanes(m) }
+    /// The active tab of every published model, in order (window ids only).
+    private(set) var activeHistory: [String] = []
+    func sessionModelChanged(_ m: SessionViewModel) {
+        lock.lock(); model = m; activeHistory.append(m.tabs.first(where: \.isActive)?.windowID ?? ""); lock.unlock()
+        syncPanes(m)
+    }
+    func activeSince(_ mark: Int) -> [String] { lock.lock(); defer { lock.unlock() }; return Array(activeHistory[mark...]) }
+    var activeCount: Int { lock.lock(); defer { lock.unlock() }; return activeHistory.count }
     func currentModel() -> SessionViewModel { lock.lock(); defer { lock.unlock() }; return model }
     func sessionStateChanged(_ state: ConnectionState) { lock.lock(); states.append(state); lock.unlock() }
     func sessionStreamOpened() { lock.lock(); opened += 1; snapshotBytes = 0; lock.unlock() }
@@ -125,6 +132,25 @@ check(collector.currentModel().tabs.map(\.windowID) == [secondTab, firstTab], "m
 controller.renameTab(firstTab, to: "first")
 check(wait { collector.currentModel().tabs.first(where: { $0.windowID == firstTab })?.customLabel == "first" }, "server view after the move")
 check(collector.currentModel().tabs.map(\.windowID) == [secondTab, firstTab], "server kept the new tab order")
+// Switching tabs never flashes back: a view read the server answered before the switch must not undo it.
+var flashes = 0
+for round in 0..<30 {
+    let target = round % 2 == 0 ? firstTab : secondTab
+    controller.renameTab(secondTab, to: "second \(round)")   // its event makes the controller read the view
+    usleep(UInt32(round % 10) * 400)
+    let mark = collector.activeCount
+    controller.focusTab(target)
+    _ = wait { collector.currentModel().tabs.first(where: { $0.windowID == secondTab })?.customLabel == "second \(round)" }
+    usleep(30_000)
+    let seen = collector.activeSince(mark).drop(while: { $0 != target })
+    if seen.contains(where: { $0 != target }) || collector.currentModel().tabs.first(where: \.isActive)?.windowID != target {
+        flashes += 1
+        if ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_FLASH"] == "1" {
+            print("flash round", round, "target", target == firstTab ? 1 : 2, collector.activeSince(mark).map { $0 == firstTab ? "1" : $0 == secondTab ? "2" : "?" }.joined())
+        }
+    }
+}
+check(flashes == 0, "switching tabs never shows the previous tab again (\(flashes) of 30)")
 controller.moveTab(secondTab, before: nil)
 controller.renameTab(firstTab, to: "first again")
 check(wait { collector.currentModel().tabs.first(where: { $0.windowID == firstTab })?.customLabel == "first again" }, "server view after moving back")
