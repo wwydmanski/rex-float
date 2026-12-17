@@ -487,6 +487,62 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
                 }
             }
         }
+        if let file = DebugDriver.value(after: "--paste-files-test") {
+            // dev: ⌘V with a Finder-style file on the clipboard, Return, then ⌘V with a picture, Return
+            // (the clipboard is restored afterwards); prints nothing about the pane's content.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+                MainActor.assumeIsolated {
+                    guard let view = container.panes.focusedTerminal else { print("paste-files-test: no pane"); return }
+                    let board = NSPasteboard.general
+                    let saved = (board.pasteboardItems ?? []).map { item in
+                        item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+                    }
+                    NSApp.activate(ignoringOtherApps: true)
+                    panel.makeKeyAndOrderFront(nil)
+                    panel.makeFirstResponder(view)
+                    let panel: FloatPanel = self.panel, windowNumber = self.panel.windowNumber
+                    @MainActor func commandV() {
+                        print("paste-files-test: active", NSApp.isActive, "key", panel.isKeyWindow,
+                              "responder", panel.firstResponder === view)
+                        NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                         timestamp: 0, windowNumber: windowNumber, context: nil,
+                                                         characters: "v", charactersIgnoringModifiers: "v",
+                                                         isARepeat: false, keyCode: 9)!)
+                    }
+                    board.clearContents()
+                    let url = URL(fileURLWithPath: file)
+                    board.writeObjects([url as NSURL])
+                    board.setString(url.lastPathComponent, forType: .string)   // Finder puts the name too
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {   // activation settles first
+                        MainActor.assumeIsolated {
+                            commandV()
+                            print("paste-files-test: pastes", TerminalView.debugPasteCount)
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        MainActor.assumeIsolated { DebugDriver.type("\r", into: view, window: panel) }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        MainActor.assumeIsolated {
+                            let image = NSImage(size: NSSize(width: 4, height: 4))
+                            image.lockFocus(); NSColor.systemRed.setFill(); NSRect(x: 0, y: 0, width: 4, height: 4).fill(); image.unlockFocus()
+                            board.clearContents()
+                            board.writeObjects([image])
+                            commandV()
+                            print("paste-files-test: pastes", TerminalView.debugPasteCount)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                MainActor.assumeIsolated { DebugDriver.type("\r", into: view, window: panel) }
+                            }
+                            board.clearContents()
+                            board.writeObjects(saved.map { pairs in
+                                let item = NSPasteboardItem(); for (type, data) in pairs { item.setData(data, forType: type) }; return item
+                            })
+                            print("paste-files-test: sent"); fflush(stdout)
+                        }
+                    }
+                }
+            }
+        }
         if args.contains("--paste-test") {
             // dev: ⌘V as a real key event, into a text field and into the focused pane, with a test string put on
             // the clipboard (the clipboard is restored afterwards); prints only whether each got it.

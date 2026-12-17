@@ -252,10 +252,45 @@ public final class TerminalView: NSView, NSTextInputClient {
     /// How many times ⌘V reached paste(); for the --paste-test developer flag only.
     public nonisolated(unsafe) static var debugPasteCount = 0
 
+    /// ⌘V: files copied in Finder go in as a drop would (paths typed; a remote pane gets them uploaded),
+    /// text is pasted, and a picture alone on the clipboard (a screenshot) is saved as a PNG and dropped.
     public func paste() {
         Self.debugPasteCount += 1
-        guard let surface, let string = NSPasteboard.general.string(forType: .string), !string.isEmpty else { return }
-        string.withCString { ghostty_surface_paste_text(surface, $0, UInt(strlen($0))) }
+        guard surface != nil else { return }
+        let board = NSPasteboard.general
+        let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !files.isEmpty { drop(files); return }
+        if let string = board.string(forType: .string), !string.isEmpty { paste(text: string); return }
+        if let image = Self.savePastedImage(from: board) { drop([image]) }
+    }
+
+    /// The clipboard's picture as a PNG in a private folder of the user's temporary directory; files there
+    /// older than a day are removed first.
+    static func savePastedImage(from board: NSPasteboard) -> URL? {
+        let png: Data
+        if let data = board.data(forType: .png) {
+            png = data
+        } else if let tiff = board.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff),
+                  let data = rep.representation(using: .png, properties: [:]) {
+            png = data
+        } else {
+            return nil
+        }
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("rexfloat-pasted", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let dayAgo = Date().addingTimeInterval(-86_400)
+        for file in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if (modified ?? .distantPast) < dayAgo { try? fm.removeItem(at: file) }
+        }
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "pasted-\(stamp.string(from: Date()))-\(UUID().uuidString.prefix(4).lowercased()).png"
+        let url = dir.appendingPathComponent(name)
+        guard fm.createFile(atPath: url.path, contents: png, attributes: [.posixPermissions: 0o600]) else { return nil }
+        return url
     }
 
     private func paste(text string: String) {
