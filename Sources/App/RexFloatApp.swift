@@ -245,6 +245,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         }
 
         panel.prewarm()
+        ActivitySounds.shared.start()
         runDebugFlags()
     }
 
@@ -266,6 +267,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
 
     func applicationWillTerminate(_ notification: Notification) {
         toggleHotKey?.unregister()
+        ActivitySounds.shared.stop()
         for slot in slots { slot.controller.setActive(false); slot.controller.stop() }
         HostTunnels.shared.closeAll()
     }
@@ -892,6 +894,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
 
     /// Shows a session: from the cache when it is already live, else connects to it.
     private func openSession(id: String, host: RemoteHost?, focusBlock: String? = nil) {
+        if let host { ActivitySounds.shared.watch(host: host) }
         let key = SessionSlot.key(id, host?.id)
         if let slot = slots.first(where: { $0.key == key }) {
             activate(slot)

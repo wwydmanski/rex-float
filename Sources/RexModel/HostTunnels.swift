@@ -63,6 +63,14 @@ public final class HostTunnels: @unchecked Sendable {
         return try openTunnel(destination)
     }
 
+    /// The local end of the host's tunnel if one is up; never opens one.
+    public func existingSocketPath(for destination: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let p = processes[destination], p.isRunning, let s = sockets[destination],
+              FileManager.default.fileExists(atPath: s) else { return nil }
+        return s
+    }
+
     private func openTunnel(_ destination: String) throws -> String {
         lock.lock()
         if let p = processes[destination], p.isRunning, let s = sockets[destination],

@@ -48,10 +48,12 @@ final class SettingsWindow: NSWindowController {
     private let recorder = NSButton(title: "", target: nil, action: nil)
     private let message = NSTextField(labelWithString: "")
     private let autoUpdate = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
+    private let sounds = NSButton(checkboxWithTitle: "Play a sound when a program finishes, needs you, or fails",
+                                  target: nil, action: nil)
     private var monitor: Any?
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 410),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 440),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Rex Float Settings"
         window.isReleasedWhenClosed = false
@@ -80,9 +82,11 @@ final class SettingsWindow: NSWindowController {
         version.textColor = .secondaryLabelColor
         let updates = NSStackView(views: [autoUpdate, version])
         updates.spacing = 16
+        sounds.target = self
+        sounds.action = #selector(toggleSounds)
         let line = NSBox()
         line.boxType = .separator
-        let stack = NSStackView(views: [row, message, updates, line, hosts])
+        let stack = NSStackView(views: [row, message, updates, sounds, line, hosts])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -119,6 +123,7 @@ final class SettingsWindow: NSWindowController {
     private func refresh(note: String?) {
         recorder.title = ShortcutText.display(current())
         autoUpdate.state = Updates.automaticChecks ? .on : .off
+        sounds.state = ActivitySounds.enabled ? .on : .off
         message.stringValue = note ?? (configOverridden()
             ? "Overrides the hotkey in ~/.config/rexfloat/config.json."
             : "Click the shortcut, then press a new one with ⌘, ⌥, ⌃ or ⇧. Esc cancels.")
@@ -152,6 +157,11 @@ final class SettingsWindow: NSWindowController {
     @objc private func toggleAutoUpdate() {
         State.save(autoUpdate: autoUpdate.state == .on)
         Updates.shared.start()
+    }
+
+    @objc private func toggleSounds() {
+        State.save(activitySounds: sounds.state == .on)
+        if sounds.state == .on { ActivitySounds.shared.play(.done) }
     }
 
     @objc private func resetShortcut() {
