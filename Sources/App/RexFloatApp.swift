@@ -245,6 +245,7 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
         }
 
         panel.prewarm()
+        ActivitySounds.shared.onStatusChange = { [weak self] in self?.container.activity.refreshSoon() }
         ActivitySounds.shared.start()
         runDebugFlags()
     }
@@ -285,6 +286,19 @@ final class RexFloatApp: NSObject, NSApplicationDelegate, TabBarDelegate, Switch
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [self] in
                 MainActor.assumeIsolated {
                     if let terminal = container.panes.focusedTerminal { DebugDriver.type(decoded, into: terminal, window: panel) }
+                }
+            }
+        }
+        if args.contains("--activity-bench") {
+            // dev: time three loads of the activity list; prints host labels' item counts and times only.
+            Task { @MainActor in
+                for round in 1...3 {
+                    let start = Date()
+                    await controller?.listActivity { host, items in
+                        print(String(format: "activity-bench: round %d %@ items=%d at %.2fs", round, host?.label ?? "local",
+                                     items.count, Date().timeIntervalSince(start))); fflush(stdout)
+                    }
+                    print(String(format: "activity-bench: round %d done %.2fs", round, Date().timeIntervalSince(start))); fflush(stdout)
                 }
             }
         }

@@ -11,6 +11,8 @@ final class ActivitySounds {
     static var enabled: Bool { State.load().activitySounds ?? true }
 
     private var watchers: [String: ActivityWatcher] = [:]
+    /// Any program's state changed somewhere watched (the activity list reloads at once).
+    var onStatusChange: (() -> Void)?
     private var lastPlayed = Date.distantPast
 
     func start() {
@@ -28,7 +30,12 @@ final class ActivitySounds {
     private func watch(key: String, socketPath: @escaping @Sendable () -> String?) {
         guard watchers[key] == nil else { return }
         let watcher = ActivityWatcher(socketPath: socketPath) { state, _, _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { ActivitySounds.shared.play(state) } }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    ActivitySounds.shared.onStatusChange?()
+                    if [.done, .blocked, .error].contains(state) { ActivitySounds.shared.play(state) }
+                }
+            }
         }
         watchers[key] = watcher
         watcher.start()

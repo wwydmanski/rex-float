@@ -849,14 +849,43 @@ public final class SessionController: @unchecked Sendable, PaneHost {
 
     // MARK: Activity (programs that reported a status, in every session)
 
+    static let activityLoads = ActivityLoads()
+
+    /// Loads under way (by host id, "" for this Mac) and the kept remote connections.
+    final class ActivityLoads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var running: Set<String> = []
+        private var clients: [String: ControlClient] = [:]
+        func begin(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return running.insert(id).inserted }
+        func end(_ id: String) { lock.lock(); running.remove(id); lock.unlock() }
+        func client(_ id: String) -> ControlClient? {
+            lock.lock(); defer { lock.unlock() }
+            guard let c = clients[id] else { return nil }
+            if c.isConnected { return c }
+            clients[id] = nil
+            return nil
+        }
+        func keep(_ client: ControlClient, for id: String) { lock.lock(); clients[id]?.close(); clients[id] = client; lock.unlock() }
+    }
+
     /// Calls `onItems` with the local server's items first, then each remote host's.
+    /// A host still answering the previous load is skipped (a slow link must not pile loads up), and each
+    /// remote host keeps one connection between loads, since connecting through the tunnel costs seconds.
     public func listActivity(onItems: @escaping @Sendable (RemoteHost?, [ActivityItem]) -> Void) async {
         guard let local = localControl() else { return }
-        onItems(nil, await Self.activity(on: local, host: nil))
+        if Self.activityLoads.begin("") {
+            onItems(nil, await Self.activity(on: local, host: nil))
+            Self.activityLoads.end("")
+        }
         let hosts = HostOrder.shared.sorted(Self.remoteHosts(await Self.rawHosts(local)), id: \.id)
         await withTaskGroup(of: Void.self) { group in
-            for host in hosts {
+            for host in hosts where Self.activityLoads.begin(host.id) {
                 group.addTask {
+                    defer { Self.activityLoads.end(host.id) }
+                    if let client = Self.activityLoads.client(host.id) {
+                        onItems(host, await Self.activity(on: client, host: host, attach: false))
+                        return
+                    }
                     let client: ControlClient? = await withCheckedContinuation { cont in
                         DispatchQueue.global().async {
                             guard let path = try? HostTunnels.shared.socketPath(for: host.destination) else { cont.resume(returning: nil); return }
@@ -865,8 +894,8 @@ public final class SessionController: @unchecked Sendable, PaneHost {
                         }
                     }
                     guard let client else { return }
+                    Self.activityLoads.keep(client, for: host.id)
                     onItems(host, await Self.activity(on: client, host: host))
-                    client.close()
                 }
             }
         }
@@ -876,37 +905,59 @@ public final class SessionController: @unchecked Sendable, PaneHost {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
     }()
 
-    static func activity(on client: ControlClient, host: RemoteHost?) async -> [ActivityItem] {
+    static func activity(on client: ControlClient, host: RemoteHost?, attach: Bool = true) async -> [ActivityItem] {
         // Reading another session's blocks needs the connection to see every session (without joining any).
-        _ = try? await client.request("session.attach_all", ["event_scope": "session"])
+        if attach { _ = try? await client.request("session.attach_all", ["event_scope": "session"]) }
         guard let list = try? await client.request("session.list") else { return [] }
-        var items: [ActivityItem] = []
-        for session in list["sessions"] as? [JSON] ?? [] {
-            guard let sid = session["session_id"] as? String else { continue }
-            let label = session["label"] as? String ?? ""
-            guard let blocks = try? await client.request("session.list_blocks", ["session_id": sid]) else { continue }
-            for block in blocks["blocks"] as? [JSON] ?? [] {
-                guard let bid = block["block_id"] as? String, block["placement"] as? String == "placed",
-                      (block["creator_name"] as? String ?? "com.superlogical.terminal") == "com.superlogical.terminal" else { continue }
-                let target: JSON = ["session_id": sid, "block_id": bid, "args": JSON()]
-                guard let status = try? await client.request("com.superlogical.terminal.program_status", target) else { continue }
-                let records = (status["records"] as? [JSON] ?? []).filter { Activity(state: $0["state"] as? String ?? "idle") != .idle }
-                guard let top = records.max(by: { Activity(state: $0["state"] as? String ?? "") < Activity(state: $1["state"] as? String ?? "") }) else { continue }
-                var title: String?
-                if let reply = try? await client.request("com.superlogical.terminal.title", target),
-                   let t = (reply["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty,
-                   !ViewModelBuilder.isShell((reply["owner"] as? JSON)?["name"] as? String) { title = t }
-                let app = (top["effective_app"] as? String) ?? (top["app"] as? String)
-                let stamp = (top["updated_at"] as? String).flatMap {
-                    timestamp.date(from: $0) ?? ISO8601DateFormatter().date(from: $0)
-                }
-                items.append(ActivityItem(sessionID: sid, sessionLabel: label, host: host, blockID: bid,
-                                          state: Activity(state: top["state"] as? String ?? "idle"),
-                                          title: title ?? (top["title"] as? String) ?? app ?? label,
-                                          app: app, updatedAt: stamp))
-            }
+        let sessions: [(id: String, label: String)] = (list["sessions"] as? [JSON] ?? []).compactMap { session in
+            (session["session_id"] as? String).map { ($0, session["label"] as? String ?? "") }
         }
-        return items
+        // Every request goes out at once: over an ssh tunnel one round trip each, in turn, took seconds.
+        return await withTaskGroup(of: [ActivityItem].self) { group in
+            for session in sessions {
+                group.addTask {
+                    guard let blocks = try? await client.request("session.list_blocks", ["session_id": session.id]) else { return [] }
+                    return await withTaskGroup(of: ActivityItem?.self) { inner in
+                        for block in blocks["blocks"] as? [JSON] ?? [] {
+                            guard let bid = block["block_id"] as? String, block["placement"] as? String == "placed",
+                                  (block["creator_name"] as? String ?? "com.superlogical.terminal") == "com.superlogical.terminal" else { continue }
+                            inner.addTask { await activityItem(client, host: host, session: session, block: bid) }
+                        }
+                        var items: [ActivityItem] = []
+                        for await item in inner { if let item { items.append(item) } }
+                        return items
+                    }
+                }
+            }
+            var items: [ActivityItem] = []
+            for await part in group { items += part }
+            return items
+        }
+    }
+
+    private static func activityItem(_ client: ControlClient, host: RemoteHost?, session: (id: String, label: String),
+                                     block bid: String) async -> ActivityItem? {
+        let target: JSON = ["session_id": session.id, "block_id": bid, "args": JSON()]
+        // The title is asked together with the status; it is used only when the block has one.
+        async let titleReply = try? client.request("com.superlogical.terminal.title", target)
+        guard let status = try? await client.request("com.superlogical.terminal.program_status", target) else { return nil }
+        let records = (status["records"] as? [JSON] ?? []).filter { Activity(state: $0["state"] as? String ?? "idle") != .idle }
+        guard let top = records.max(by: { Activity(state: $0["state"] as? String ?? "") < Activity(state: $1["state"] as? String ?? "") }) else {
+            _ = await titleReply
+            return nil
+        }
+        var title: String?
+        if let reply = await titleReply,
+           let t = (reply["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty,
+           !ViewModelBuilder.isShell((reply["owner"] as? JSON)?["name"] as? String) { title = t }
+        let app = (top["effective_app"] as? String) ?? (top["app"] as? String)
+        let stamp = (top["updated_at"] as? String).flatMap {
+            timestamp.date(from: $0) ?? ISO8601DateFormatter().date(from: $0)
+        }
+        return ActivityItem(sessionID: session.id, sessionLabel: session.label, host: host, blockID: bid,
+                            state: Activity(state: top["state"] as? String ?? "idle"),
+                            title: title ?? (top["title"] as? String) ?? app ?? session.label,
+                            app: app, updatedAt: stamp)
     }
 
     /// Shows another session, local or on a remote host (reconnects; a remote goes through its ssh tunnel).

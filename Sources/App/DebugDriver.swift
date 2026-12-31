@@ -6,6 +6,7 @@ import TerminalSurface
 ///   --scale-test        break the focused pane's layer scale, then post a screen-parameters change
 ///   --paste-test        ⌘V/⌘A/⌘X into a text field and ⌘V into the focused pane (clipboard restored)
 ///   --paste-files-test F ⌘V with file F on the clipboard, then with a picture (clipboard restored)
+///   --activity-bench    time three loads of the activity list (counts and times only)
 ///   --drop-test A:B     drop files A and B on the focused pane (a remote pane uploads them)
 ///   --update-button V   show the update button for version V
 ///   --screenshot PATH   after the panel was shown, save a PNG of the panel window and quit

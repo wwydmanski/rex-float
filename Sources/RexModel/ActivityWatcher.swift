@@ -5,7 +5,7 @@ import RexProtocol
 /// finishes, needs the user or fails: for the activity sounds. Only states pass through here, never
 /// terminal content or the programs' messages (N2).
 public final class ActivityWatcher: @unchecked Sendable {
-    /// A program changed to `state` (done, blocked or error) in `sessionID`/`blockID`.
+    /// A program's state changed to `state` in `sessionID`/`blockID` (any state; the same one again is not a change).
     public typealias Handler = @Sendable (_ state: Activity, _ sessionID: String, _ blockID: String) -> Void
 
     private let socketPath: @Sendable () -> String?
@@ -67,11 +67,12 @@ public final class ActivityWatcher: @unchecked Sendable {
                 let key = sid + "|" + block + "|" + (fields["id"] as? String ?? "")
                 let state = (fields["record"] as? JSON).map { Activity(state: $0["state"] as? String ?? "idle") } ?? .idle
                 lock.lock(); let before = states[key]; states[key] = state; lock.unlock()
-                if state != before, [.done, .blocked, .error].contains(state) { onChange(state, sid, block) }
+                if state != before { onChange(state, sid, block) }
             case "program_status_removed":
                 lock.lock()
                 for id in fields["ids"] as? [String] ?? [] { states[sid + "|" + block + "|" + id] = nil }
                 lock.unlock()
+                onChange(.idle, sid, block)
             default: break
             }
         case "block_closed":

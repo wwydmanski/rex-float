@@ -94,6 +94,16 @@ public final class ActivityView: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// A program's state changed: load again soon (changes arriving together make one load).
+    public func refreshSoon() {
+        guard !isHidden, !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            MainActor.assumeIsolated { self?.refreshPending = false; self?.reload() }
+        }
+    }
+    private var refreshPending = false
+
     private func reload() {
         delegate?.activityLoad { [weak self] host, items in
             DispatchQueue.main.async {
@@ -102,6 +112,10 @@ public final class ActivityView: NSView, NSTextFieldDelegate {
                     self.loaded = true
                     self.items[host?.id ?? ""] = items
                     self.rebuild()
+                    if host == nil, ProcessInfo.processInfo.environment["REXFLOAT_DEBUG_ACTIVITY"] == "1" {
+                        // dev: when the local list changed, and its count (never titles)
+                        print(String(format: "debug: activity local items=%d t=%.2f", items.count, Date().timeIntervalSince1970)); fflush(stdout)
+                    }
                 }
             }
         }
